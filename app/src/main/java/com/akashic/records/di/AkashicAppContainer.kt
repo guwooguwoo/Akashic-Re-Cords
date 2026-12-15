@@ -23,7 +23,6 @@ import com.akashic.records.editor.bridge.EditorBridgeSecurityValidator
 import com.akashic.records.editor.bundle.CodeMirrorBundleManager
 import com.akashic.records.editor.preview.PreviewSecurityPolicy
 import com.akashic.records.editor.session.EditorSessionController
-import com.akashic.records.github.auth.GitHubAuthManager
 import com.akashic.records.github.sync.FakeGitHubRepositoryClient
 import com.akashic.records.github.sync.GitHubSyncManager
 import com.akashic.records.project.explorer.FileExplorerService
@@ -53,7 +52,7 @@ class AkashicAppContainer(context: Context) {
 
     val auditLogger = RoomAuditLogger(database.auditDao())
     val metadataRepository = RoomMetadataRepository(database)
-    val credentialVault = KeystoreCredentialVault(appContext)
+    val secretStorage = KeystoreSecretStorage(appContext)
     val preferencesManager = AppPreferencesManager(appContext)
 
     // :core 공통 동시성 제어 및 승인 정책
@@ -109,17 +108,19 @@ class AkashicAppContainer(context: Context) {
     )
 
     // :github 계층
+    // :github 계층
     val gitHubAuthManager = GitHubAuthManager(
-        credentialVault = credentialVault,
+        secretStorage = secretStorage,
         auditLogger = auditLogger
     )
-    val gitHubClient = FakeGitHubRepositoryClient()
-    val gitHubSyncManager = GitHubSyncManager(
-        gitHubClient = gitHubClient,
-        credentialVault = credentialVault,
+
+    val gitHubClient = HttpGitHubRemoteClient()
+
+    val gitHubSyncManager = GitSyncOrchestrator(
+        remoteClient = gitHubClient,
+        fileLockManager = fileLockManager,
         snapshotManager = snapshotManager,
         fileStorage = fileStorage,
-        fileLockManager = fileLockManager,
         auditLogger = auditLogger
     )
 
