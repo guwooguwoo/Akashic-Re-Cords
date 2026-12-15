@@ -8,20 +8,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
-/**
- * GitHub Personal Access Token 인증정보 관리자.
- *
- * - 토큰은 Android Keystore 기반 저장소에 암호화하여 보관한다.
- * - 토큰 원문은 감사 로그에 기록하지 않는다.
- * - 토큰이 없거나 읽기에 실패하면 인증을 성공으로 간주하지 않는다.
- */
 class GitHubAuthManager(
     private val credentialStorage: KeystoreSecretStorage,
     private val auditLogger: AuditLogger
 ) {
     suspend fun hasActiveToken(): Boolean = withContext(Dispatchers.IO) {
         runCatching {
-            !credentialStorage.readSecret(TOKEN_SLOT).getOrThrow().isNullOrBlank()
+            !credentialStorage.readSecret(TOKEN_SLOT)
+                .getOrThrow()
+                .isNullOrBlank()
         }.getOrDefault(false)
     }
 
