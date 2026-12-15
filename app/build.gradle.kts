@@ -43,7 +43,7 @@ android {
 }
 
 dependencies {
-    // 10개 멀티모듈 연결 (설계 명세서 3장)
+    // 10개 멀티모듈 전체 통합 연결
     implementation(project(":core"))
     implementation(project(":data"))
     implementation(project(":backup"))
@@ -54,7 +54,7 @@ dependencies {
     implementation(project(":github"))
     implementation(project(":build"))
 
-    // AndroidX & Jetpack Compose 기본 의존성
+    // AndroidX & Jetpack Compose
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.activity.compose)
@@ -63,6 +63,11 @@ dependencies {
     implementation(libs.androidx.ui.graphics)
     implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.material3)
+    implementation("androidx.compose.material:material-icons-extended")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
+    implementation("androidx.webkit:webkit:1.12.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     debugImplementation(libs.androidx.ui.tooling)
 }
