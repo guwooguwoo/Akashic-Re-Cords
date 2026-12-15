@@ -48,13 +48,14 @@ class AiChangeProposalOrchestrator(
         require(response.rawText.isNotBlank()) {
             "AI 응답 본문이 비어 있어 완료로 처리할 수 없습니다."
         }
-        require(response.finishReason.equals("STOP", ignoreCase = true) ||
-            response.finishReason.equals("END_TURN", ignoreCase = true)
+        require(
+            response.finishReason.equals("STOP", ignoreCase = true) ||
+                response.finishReason.equals("END_TURN", ignoreCase = true)
         ) {
             "AI 응답이 정상 종료되지 않았습니다 (finishReason=${response.finishReason})."
         }
-        val fenceCount = Regex("
-```").findAll(response.rawText).count()
+        val tripleBacktick = "\u0060\u0060\u0060"
+        val fenceCount = Regex(Regex.escape(tripleBacktick)).findAll(response.rawText).count()
         require(fenceCount % 2 == 0) {
             "AI 응답의 코드 블록이 닫히지 않아 불완전한 응답으로 판정되었습니다."
         }
