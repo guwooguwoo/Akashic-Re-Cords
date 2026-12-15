@@ -27,7 +27,7 @@ jobs:
           gradle-version: '8.9'
 
       - name: Run Unit Tests & Build Debug APK
-        run: gradle :core:test :data:testDebugUnitTest :backup:testDebugUnitTest :project:testDebugUnitTest :editor:testDebugUnitTest assembleDebug --stacktrace
+        run: gradle :core:test :data:testDebugUnitTest :backup:testDebugUnitTest :project:testDebugUnitTest :editor:testDebugUnitTest :analysis:testDebugUnitTest assembleDebug --stacktrace
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
