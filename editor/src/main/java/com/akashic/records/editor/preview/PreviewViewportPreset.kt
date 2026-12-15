@@ -91,22 +91,22 @@ data class PreviewViewportPreset(
         )
 
         val ALL_PRESETS: List<PreviewViewportPreset> = listOf(
-            PHONE_COMPACT,
-            PHONE_LARGE,
-            FOLDABLE_UNFOLDED,
-            TABLET_PORTRAIT,
-            TABLET_LANDSCAPE,
-            DESKTOP_WIDE,
-            FLUID_CONTAINER
-        )
+    PHONE_COMPACT,
+    PHONE_LARGE,
+    FOLDABLE_UNFOLDED,
+    TABLET_PORTRAIT,
+    TABLET_LANDSCAPE,
+    DESKTOP_WIDE,
+    FLUID_CONTAINER
+)
 
         fun recommendedForWindowWidth(
-            windowWidthDp: Int
-         ): PreviewViewportPreset = when {
-            windowWidthDp < 600 -> PHONE_LARGE
-            windowWidthDp < 840 -> FOLDABLE_UNFOLDED
-            windowWidthDp < 1200 -> TABLET_LANDSCAPE
-            else -> DESKTOP_WIDE
+    windowWidthDp: Int
+): PreviewViewportPreset = when {
+    windowWidthDp < 600 -> PHONE_LARGE
+    windowWidthDp < 840 -> FOLDABLE_UNFOLDED
+    windowWidthDp < 1200 -> TABLET_LANDSCAPE
+    else -> DESKTOP_WIDE
         }
     }
 }
