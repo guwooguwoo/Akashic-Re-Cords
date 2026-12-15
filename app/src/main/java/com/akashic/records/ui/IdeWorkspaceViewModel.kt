@@ -27,7 +27,7 @@ import com.akashic.records.di.AkashicAppContainer
 import com.akashic.records.editor.bridge.EditorBridgeAction
 import com.akashic.records.editor.bridge.EditorBridgeMessage
 import com.akashic.records.editor.bridge.EditorBridgeSecurityValidator
-import com.akashic.records.editor.preview.PreviewViewportPreset
+import com.akashic.records.ui.preview.PreviewViewportPreset
 import com.akashic.records.project.explorer.FileSortOption
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
