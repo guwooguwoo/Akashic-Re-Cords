@@ -3,50 +3,37 @@ package com.akashic.records.di
 
 import android.content.Context
 import androidx.room.Room
-
-import com.akashic.records.ai.context.AiContextBuilder
+import com.akashic.records.ai.privacy.AiContextPrivacyFilter
 import com.akashic.records.ai.proposal.AiChangeProposalOrchestrator
-
+import com.akashic.records.analysis.diagnostic.DiagnosticHub
 import com.akashic.records.analysis.logparser.BuildAndRuntimeLogParser
-import com.akashic.records.analysis.staticanalyzer.MultiLanguageStaticAnalyzer
-
-import com.akashic.records.backup.snapshot.AtomicFileStorageManager
-import com.akashic.records.backup.snapshot.SnapshotManager
-import com.akashic.records.backup.zip.ZipBackupManager
-
-import com.akashic.records.build.actions.FakeGitHubActionsBuildClient
+import com.akashic.records.analysis.staticcheck.OfflineStaticAnalyzer
+import com.akashic.records.backup.snapshot.DefaultSnapshotManager
+import com.akashic.records.backup.zip.ZipBackupEngine
+import com.akashic.records.build.actions.HttpGitHubActionsBuildClient
 import com.akashic.records.build.orchestrator.RemoteBuildOrchestrator
 import com.akashic.records.build.workflow.WorkflowTemplateGenerator
-
 import com.akashic.records.core.contract.ApprovalPolicyEngine
-import com.akashic.records.core.contract.InMemoryFileLockManager
-
 import com.akashic.records.data.db.AkashicDatabase
 import com.akashic.records.data.db.RoomAuditLogger
-import com.akashic.records.data.preferences.AppPreferencesManager
-import com.akashic.records.data.repository.RoomMetadataRepository
+import com.akashic.records.data.preferences.AppPreferencesRepository
 import com.akashic.records.data.security.KeystoreSecretStorage
-
+import com.akashic.records.data.storage.AndroidFileStorage
+import com.akashic.records.data.storage.MutexFileLockManager
 import com.akashic.records.editor.bridge.EditorBridgeSecurityValidator
-import com.akashic.records.editor.bundle.CodeMirrorBundleManager
-import com.akashic.records.editor.preview.PreviewSecurityPolicy
-import com.akashic.records.editor.session.EditorSessionController
-
+import com.akashic.records.editor.session.EditorSessionManager
 import com.akashic.records.github.auth.GitHubAuthManager
 import com.akashic.records.github.client.HttpGitHubRemoteClient
 import com.akashic.records.github.sync.GitSyncOrchestrator
-
-import com.akashic.records.project.explorer.FileExplorerService
-import com.akashic.records.project.manager.ProjectManager
-
+import com.akashic.records.project.create.ProjectCreator
+import com.akashic.records.project.manage.ProjectFileManager
 import java.io.File
 
 /**
- * 10개 멀티모듈의 핵심 서비스를 조립하는 애플리케이션 컨테이너.
+ * Akashic Re Cords 애플리케이션 의존성 컨테이너.
  *
- * 모듈:
- * :core, :data, :backup, :project, :editor,
- * :analysis, :ai, :github, :build, :app
+ * 실제 프로젝트에 존재하는 클래스만 연결한다.
+ * 프로젝트별 상태를 가지는 EditorSessionManager는 프로젝트마다 생성한다.
  */
 class AkashicAppContainer(context: Context) {
 
@@ -77,7 +64,7 @@ class AkashicAppContainer(context: Context) {
         }
 
     // ---------------------------------------------------------
-    // :data 계층
+    // DATA
     // ---------------------------------------------------------
 
     val database: AkashicDatabase =
@@ -88,101 +75,106 @@ class AkashicAppContainer(context: Context) {
         ).build()
 
     val auditLogger =
-        RoomAuditLogger(database.auditDao())
-
-    val metadataRepository =
-        RoomMetadataRepository(database)
+        RoomAuditLogger(database.auditRecordDao())
 
     val credentialStorage =
         KeystoreSecretStorage(appContext)
 
-    val preferencesManager =
-        AppPreferencesManager(appContext)
+    val preferencesRepository =
+        AppPreferencesRepository(appContext)
+
+    val projectDao =
+        database.projectDao()
+
+    val fileEntryDao =
+        database.fileEntryDao()
+
+    val snapshotDao =
+        database.snapshotDao()
 
     // ---------------------------------------------------------
-    // :core 계층
+    // CORE / STORAGE
     // ---------------------------------------------------------
 
     val fileLockManager =
-        InMemoryFileLockManager()
+        MutexFileLockManager()
 
     val approvalPolicyEngine =
         ApprovalPolicyEngine()
 
-    // ---------------------------------------------------------
-    // :backup 계층
-    // ---------------------------------------------------------
-
     val fileStorage =
-        AtomicFileStorageManager()
+        AndroidFileStorage(appContext)
+
+    // ---------------------------------------------------------
+    // BACKUP / SNAPSHOT
+    // ---------------------------------------------------------
 
     val snapshotManager =
-        SnapshotManager(
-            snapshotRootDir = snapshotsRootDir,
+        DefaultSnapshotManager(
+            backupRootDir = backupsRootDir,
             fileStorage = fileStorage,
-            auditLogger = auditLogger
+            snapshotDao = snapshotDao
         )
 
-    val zipBackupManager =
-        ZipBackupManager(
-            fileStorage = fileStorage,
-            snapshotManager = snapshotManager,
-            auditLogger = auditLogger
-        )
+    val zipBackupEngine =
+        ZipBackupEngine()
 
     // ---------------------------------------------------------
-    // :project 계층
+    // PROJECT
     // ---------------------------------------------------------
 
-    val projectManager =
-        ProjectManager(
+    val projectCreator =
+        ProjectCreator(
             internalProjectsRootDir = projectsRootDir,
             fileStorage = fileStorage,
-            snapshotManager = snapshotManager,
-            fileLockManager = fileLockManager,
+            projectDao = projectDao,
+            fileEntryDao = fileEntryDao,
             auditLogger = auditLogger
         )
 
-    val fileExplorerService =
-        FileExplorerService(
+    val projectFileManager =
+        ProjectFileManager(
             fileStorage = fileStorage,
-            snapshotManager = snapshotManager,
             fileLockManager = fileLockManager,
+            snapshotManager = snapshotManager,
+            projectDao = projectDao,
+            fileEntryDao = fileEntryDao,
             auditLogger = auditLogger
         )
 
     // ---------------------------------------------------------
-    // :editor 계층
+    // EDITOR
     // ---------------------------------------------------------
-
-    val bundleManager =
-        CodeMirrorBundleManager()
 
     val bridgeValidator =
         EditorBridgeSecurityValidator()
 
-    val previewPolicy =
-        PreviewSecurityPolicy()
-
-    val editorSessionController =
-        EditorSessionController()
+    /**
+     * 편집기 세션은 프로젝트별로 독립 생성한다.
+     */
+    fun createEditorSessionManager(projectId: String): EditorSessionManager {
+        return EditorSessionManager(projectId)
+    }
 
     // ---------------------------------------------------------
-    // :analysis 계층
+    // ANALYSIS
     // ---------------------------------------------------------
 
     val staticAnalyzer =
-        MultiLanguageStaticAnalyzer()
+        OfflineStaticAnalyzer()
+
+    val diagnosticHub =
+        DiagnosticHub()
 
     val buildLogParser =
         BuildAndRuntimeLogParser()
 
     // ---------------------------------------------------------
-    // :ai 계층
+    // AI
     // ---------------------------------------------------------
 
-    val aiContextBuilder =
-        AiContextBuilder()
+    val aiContextPrivacyFilter =
+        AiContextPrivacyFilter()
 
     val aiProposalOrchestrator =
         AiChangeProposalOrchestrator(
@@ -194,7 +186,7 @@ class AkashicAppContainer(context: Context) {
         )
 
     // ---------------------------------------------------------
-    // :github 계층
+    // GITHUB
     // ---------------------------------------------------------
 
     val gitHubAuthManager =
@@ -216,14 +208,17 @@ class AkashicAppContainer(context: Context) {
         )
 
     // ---------------------------------------------------------
-    // :build 계층
+    // BUILD
     // ---------------------------------------------------------
 
     val workflowTemplateGenerator =
         WorkflowTemplateGenerator()
 
+    /**
+     * 테스트용 Fake가 아닌 실제 GitHub Actions REST 클라이언트.
+     */
     val actionsClient =
-        FakeGitHubActionsBuildClient()
+        HttpGitHubActionsBuildClient()
 
     val remoteBuildOrchestrator =
         RemoteBuildOrchestrator(
