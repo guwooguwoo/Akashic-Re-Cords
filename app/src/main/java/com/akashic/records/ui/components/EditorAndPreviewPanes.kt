@@ -62,6 +62,7 @@ import com.akashic.records.core.model.StorageLocation
 import com.akashic.records.editor.bridge.EditorBridgeMessage
 import com.akashic.records.editor.bridge.EditorBridgeSecurityValidator
 import com.akashic.records.ui.preview.PreviewViewportPreset
+import com.akashic.records.ui.preview.PreviewDeviceCategory
 import java.io.File
 
 /**
@@ -223,8 +224,8 @@ fun IsolatedPreviewPane(
             )
             Spacer(modifier = Modifier.weight(1f))
             FilterChip(
-                selected = preset == PreviewViewportPreset.MOBILE_PORTRAIT,
-                onClick = { onSelectPreset(PreviewViewportPreset.MOBILE_PORTRAIT) },
+                selected = preset == PreviewViewportPreset.PHONE_LARGE,
+                onClick = { onSelectPreset(PreviewViewportPreset.PHONE_LARGE) },
                 label = { Icon(Icons.Default.PhoneAndroid, contentDescription = "모바일") }
             )
             FilterChip(
@@ -310,12 +311,13 @@ private fun IsolatedWebProjectPreview(
         }
     }
 
-    val frameWidthModifier = when (preset) {
-        PreviewViewportPreset.MOBILE_PORTRAIT -> Modifier.width(360.dp)
-        PreviewViewportPreset.TABLET_PORTRAIT -> Modifier.width(680.dp)
-        PreviewViewportPreset.DESKTOP_WIDE -> Modifier.fillMaxWidth()
+    val frameWidthModifier = when (preset.category) {
+        PreviewDeviceCategory.PHONE -> Modifier.width((preset.widthDp ?: 412).dp)
+        PreviewDeviceCategory.FOLDABLE -> Modifier.width((preset.widthDp ?: 673).dp)
+        PreviewDeviceCategory.TABLET -> Modifier.width((preset.widthDp ?: 800).dp)
+        PreviewDeviceCategory.DESKTOP -> Modifier.width((preset.widthDp ?: 1440).dp)
+        PreviewDeviceCategory.RESPONSIVE -> Modifier.fillMaxWidth()
     }
-
     Box(modifier = modifier, contentAlignment = Alignment.TopCenter) {
         Surface(
             modifier = frameWidthModifier
@@ -401,10 +403,12 @@ private fun AndroidComposeMockPreview(
             .toList()
     }
 
-    val widthMod = when (preset) {
-        PreviewViewportPreset.MOBILE_PORTRAIT -> Modifier.width(340.dp)
-        PreviewViewportPreset.TABLET_PORTRAIT -> Modifier.width(620.dp)
-        PreviewViewportPreset.DESKTOP_WIDE -> Modifier.fillMaxWidth()
+    val widthMod = when (preset.category) {
+        PreviewDeviceCategory.PHONE -> Modifier.width((preset.widthDp ?: 412).dp)
+        PreviewDeviceCategory.FOLDABLE -> Modifier.width((preset.widthDp ?: 673).dp)
+        PreviewDeviceCategory.TABLET -> Modifier.width((preset.widthDp ?: 800).dp)
+        PreviewDeviceCategory.DESKTOP -> Modifier.width((preset.widthDp ?: 1440).dp)
+        PreviewDeviceCategory.RESPONSIVE -> Modifier.fillMaxWidth()
     }
 
     Box(modifier = modifier, contentAlignment = Alignment.TopCenter) {
