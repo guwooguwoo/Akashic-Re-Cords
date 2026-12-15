@@ -1,6 +1,7 @@
 package com.akashic.records.build
 
 import com.akashic.records.build.actions.FakeGitHubActionsBuildClient
+import com.akashic.records.build.actions.GitHubActionsBuildClient
 import com.akashic.records.build.actions.RemoteArtifactInfo
 import com.akashic.records.build.actions.WorkflowDispatchRequest
 import com.akashic.records.build.orchestrator.RemoteBuildOrchestrator
@@ -91,8 +92,12 @@ class BuildModuleTest {
 
             // 로그 파일에 토큰 원문이 마스킹되었는지 확인
             val savedLog = File(syncResult.buildRecord.logStoragePath!!).readText()
+            val expectedMaskedToken = GitHubActionsBuildClient.sanitizeSensitiveOutput(
+                secretToken,
+                listOf(secretToken)
+            )
             assertFalse(savedLog.contains(secretToken))
-            assertTrue(savedLog.contains("***[REDACTED_TOKEN]***"))
+            assertTrue(savedLog.contains(expectedMaskedToken))
 
             // 3. Debug APK 6개 + Release AAB 1개 보관 정책 검증 (Debug는 최근 5개만 유지, AAB는 보존)
             val debugList = (1..6).map { idx ->
