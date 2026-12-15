@@ -96,13 +96,17 @@ data class PreviewViewportPreset(
             FOLDABLE_UNFOLDED,
             TABLET_PORTRAIT,
             TABLET_LANDSCAPE,
+            DESKTOP_WIDE,
             FLUID_CONTAINER
         )
 
-        fun recommendedForWindowWidth(windowWidthDp: Int): PreviewViewportPreset = when {
+        fun recommendedForWindowWidth(
+            windowWidthDp: Int
+         ): PreviewViewportPreset = when {
             windowWidthDp < 600 -> PHONE_LARGE
             windowWidthDp < 840 -> FOLDABLE_UNFOLDED
-            else -> TABLET_LANDSCAPE
+            windowWidthDp < 1200 -> TABLET_LANDSCAPE
+            else -> DESKTOP_WIDE
         }
     }
 }
