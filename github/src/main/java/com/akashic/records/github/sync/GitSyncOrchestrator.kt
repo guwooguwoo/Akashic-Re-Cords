@@ -1,3 +1,4 @@
+
 package com.akashic.records.github.sync
 
 import com.akashic.records.core.contract.AuditLogger
@@ -40,6 +41,7 @@ data class UserConflictResolution(
 )
 
 sealed interface GitSyncOutcome {
+
     data class Success(
         val updatedGitState: GitState,
         val history: SyncHistory,
@@ -54,22 +56,37 @@ sealed interface GitSyncOutcome {
 }
 
 /**
- * GitHub Pull/Push 동기화 오케스트레이터 (명세서 11.2, 11.3, 11.4, 11.6항).
+ * GitHub Pull/Push 동기화 오케스트레이터.
+ *
+ * 주요 안전 정책:
+ * 1. 중복 동기화 실행 차단
+ * 2. Pull 전 사전 스냅샷 생성
+ * 3. 3-Way 충돌 감지
+ * 4. 사용자 Diff 검토 여부 확인
+ * 5. 기본 브랜치 보호 정책 적용
+ * 6. 삭제 파일 경로 전달
+ * 7. 원격 HEAD 변경 시 Push 차단
+ * 8. 강제 Push 금지
  */
 class GitSyncOrchestrator(
     private val remoteClient: GitHubRemoteClient,
-    private val branchGuardPolicy: GitBranchGuardPolicy = GitBranchGuardPolicy(),
+    private val branchGuardPolicy: GitBranchGuardPolicy =
+        GitBranchGuardPolicy(),
     private val fileLockManager: FileLockManager,
     private val snapshotManager: SnapshotContract,
     private val fileStorage: FileStorageContract,
     private val auditLogger: AuditLogger? = null
 ) {
+
     private val isSyncInProgress = AtomicBoolean(false)
 
     /**
-     * 원격 변경 사항을 로컬로 Pull합니다.
-     * - 로컬과 원격이 동시에 수정된 파일이 있으면 덮어쓰지 않고 ConflictDetected를 반환합니다.
-     * - 로컬 파일 변경 적용 직전 반드시 BEFORE_GIT_PULL 사전 스냅샷을 생성합니다.
+     * 원격 변경 사항을 로컬 프로젝트에 Pull한다.
+     *
+     * 로컬과 원격이 동시에 수정된 파일이 있으면
+     * 자동 덮어쓰기를 하지 않고 ConflictDetected를 반환한다.
+     *
+     * 로컬 파일 변경 전 반드시 사전 스냅샷을 생성한다.
      */
     suspend fun pullWithConflictProtection(
         project: Project,
@@ -79,45 +96,67 @@ class GitSyncOrchestrator(
         localCurrentFiles: Map<String, String>,
         userResolutions: Map<String, UserConflictResolution> = emptyMap()
     ): Result<GitSyncOutcome> = withContext(Dispatchers.IO) {
+
         if (!isSyncInProgress.compareAndSet(false, true)) {
             return@withContext Result.failure(
-                IllegalStateException("이미 GitHub 동기화 작업이 진행 중입니다. 중복 실행이 차단되었습니다.")
+                IllegalStateException(
+                    "이미 GitHub 동기화 작업이 진행 중입니다. " +
+                        "중복 실행이 차단되었습니다."
+                )
             )
         }
+
         try {
             runCatching {
-                val rootStorage = project.storageLocation as? StorageLocation.InternalStorage
-                    ?: error("현재 GitHub 동기화는 내부 저장소 프로젝트에서 지원됩니다.")
-                val owner = gitState.repositoryOwner ?: error("연결된 GitHub 저장소 소유자가 없습니다.")
-                val repo = gitState.repositoryName ?: error("연결된 GitHub 저장소 이름이 없습니다.")
+                val rootStorage =
+                    project.storageLocation as? StorageLocation.InternalStorage
+                        ?: error(
+                            "현재 GitHub 동기화는 내부 저장소 프로젝트에서 지원됩니다."
+                        )
 
-                // 1. 원격 최신 스냅샷 조회 (네트워크 실패 시 로컬 파일 전혀 건드리지 않음)
-                val remoteSnapshot = remoteClient.fetchBranchSnapshot(
-                    owner = owner,
-                    repo = repo,
-                    branch = gitState.currentBranch,
-                    accessToken = accessToken
-                ).getOrElse { cause ->
-                    throw IllegalStateException(
-                        GitHubRemoteClient.sanitizeSensitiveMessage(
-                            "원격 변경 조회 실패(로컬 작업본 보존됨): ${cause.message}",
-                            accessToken
-                        ),
-                        cause
-                    )
-                }
+                val owner = gitState.repositoryOwner
+                    ?: error("연결된 GitHub 저장소 소유자가 없습니다.")
+
+                val repo = gitState.repositoryName
+                    ?: error("연결된 GitHub 저장소 이름이 없습니다.")
+
+                // 1. 원격 최신 스냅샷 조회
+                val remoteSnapshot =
+                    remoteClient.fetchBranchSnapshot(
+                        owner = owner,
+                        repo = repo,
+                        branch = gitState.currentBranch,
+                        accessToken = accessToken
+                    ).getOrElse { cause ->
+                        throw IllegalStateException(
+                            GitHubRemoteClient.sanitizeSensitiveMessage(
+                                "원격 변경 조회 실패(로컬 작업본 보존됨): " +
+                                    cause.message,
+                                accessToken
+                            ),
+                            cause
+                        )
+                    }
 
                 // 2. 3-Way 충돌 감지 및 병합 대상 계산
-                val allPaths = (baseFilesAtLastSync.keys + localCurrentFiles.keys + remoteSnapshot.files.keys).sorted()
-                val detectedConflicts = mutableListOf<MergeConflictItem>()
-                val plannedWrites = LinkedHashMap<String, String>()
+                val allPaths = (
+                    baseFilesAtLastSync.keys +
+                        localCurrentFiles.keys +
+                        remoteSnapshot.files.keys
+                    ).sorted()
+
+                val detectedConflicts =
+                    mutableListOf<MergeConflictItem>()
+
+                val plannedWrites =
+                    LinkedHashMap<String, String>()
 
                 for (path in allPaths) {
                     val base = baseFilesAtLastSync[path]
                     val local = localCurrentFiles[path]
                     val remote = remoteSnapshot.files[path]
 
-                    if (local == remote) continue // 이미 동일
+                    if (local == remote) continue
 
                     val localChanged = local != base
                     val remoteChanged = remote != base
@@ -128,11 +167,14 @@ class GitSyncOrchestrator(
                                 plannedWrites[path] = remote
                             }
                         }
+
                         localChanged && !remoteChanged -> {
-                            // 로컬만 수정됨 -> 로컬 유지
+                            // 로컬만 변경됨: 로컬 유지
                         }
+
                         localChanged && remoteChanged -> {
                             val resolution = userResolutions[path]
+
                             if (resolution == null) {
                                 detectedConflicts.add(
                                     MergeConflictItem(
@@ -145,14 +187,22 @@ class GitSyncOrchestrator(
                             } else {
                                 when (resolution.strategy) {
                                     ConflictResolutionStrategy.KEEP_LOCAL -> {
-                                        if (local != null) plannedWrites[path] = local
+                                        // 로컬 파일을 유지한다.
                                     }
+
                                     ConflictResolutionStrategy.USE_REMOTE -> {
-                                        if (remote != null) plannedWrites[path] = remote
+                                        if (remote != null) {
+                                            plannedWrites[path] = remote
+                                        }
                                     }
+
                                     ConflictResolutionStrategy.MANUAL_MERGED -> {
-                                        val merged = resolution.manualMergedContent
-                                            ?: error("수동 병합 본문이 비어 있습니다: $path")
+                                        val merged =
+                                            resolution.manualMergedContent
+                                                ?: error(
+                                                    "수동 병합 본문이 비어 있습니다: $path"
+                                                )
+
                                         plannedWrites[path] = merged
                                     }
                                 }
@@ -161,7 +211,7 @@ class GitSyncOrchestrator(
                     }
                 }
 
-                // 3. 미해결 충돌이 1건이라도 있으면 덮어쓰기 차단 및 사용자 선택 요청
+                // 3. 미해결 충돌이 있으면 로컬 파일을 변경하지 않는다.
                 if (detectedConflicts.isNotEmpty()) {
                     val conflictHistory = SyncHistory(
                         id = UUID.randomUUID().toString(),
@@ -172,9 +222,11 @@ class GitSyncOrchestrator(
                         afterCommitSha = remoteSnapshot.commitSha,
                         preSyncSnapshotId = null,
                         status = TaskStatus.AWAITING_APPROVAL,
-                        details = "병합 충돌 ${detectedConflicts.size}건 감지 — 사용자 선택 대기",
+                        details =
+                            "병합 충돌 ${detectedConflicts.size}건 감지 — 사용자 선택 대기",
                         timestampEpochMillis = System.currentTimeMillis()
                     )
+
                     return@runCatching GitSyncOutcome.ConflictDetected(
                         conflicts = detectedConflicts,
                         remoteCommitSha = remoteSnapshot.commitSha,
@@ -182,34 +234,52 @@ class GitSyncOrchestrator(
                     )
                 }
 
-                // 4. 로컬 반영 직전 사전 스냅샷 생성 및 안전 쓰기 (명세서 11.6항)
+                // 4. 로컬 반영 전 사전 스냅샷 및 안전 쓰기
                 val snapshotIds = mutableListOf<String>()
+
                 for ((relPath, nextContent) in plannedWrites) {
-                    val location = FileLocation.InternalFile(rootStorage.rootAbsolutePath, relPath)
-                    fileLockManager.withFileLock(project.id, relPath, "GitPull:${remoteSnapshot.commitSha}") {
+                    val location = FileLocation.InternalFile(
+                        rootStorage.rootAbsolutePath,
+                        relPath
+                    )
+
+                    fileLockManager.withFileLock(
+                        project.id,
+                        relPath,
+                        "GitPull:${remoteSnapshot.commitSha}"
+                    ) {
                         if (fileStorage.exists(location)) {
-                            val snap = snapshotManager.createAndVerifySnapshot(
-                                project = project,
-                                location = location,
-                                trigger = SnapshotTrigger.BEFORE_GIT_PULL
-                            ).getOrElse { cause ->
-                                throw IllegalStateException(
-                                    "Pull 전 사전 스냅샷 생성에 실패하여 원격 반영을 차단했습니다: $relPath",
-                                    cause
-                                )
-                            }
-                            snapshotIds.add(snap.id)
+                            val snapshot =
+                                snapshotManager.createAndVerifySnapshot(
+                                    project = project,
+                                    location = location,
+                                    trigger = SnapshotTrigger.BEFORE_GIT_PULL
+                                ).getOrElse { cause ->
+                                    throw IllegalStateException(
+                                        "Pull 전 사전 스냅샷 생성에 실패하여 " +
+                                            "원격 반영을 차단했습니다: $relPath",
+                                        cause
+                                    )
+                                }
+
+                            snapshotIds.add(snapshot.id)
                         }
-                        fileStorage.writeTextSafely(location, nextContent).getOrThrow()
+
+                        fileStorage.writeTextSafely(
+                            location,
+                            nextContent
+                        ).getOrThrow()
                     }
                 }
 
                 val now = System.currentTimeMillis()
+
                 val nextGitState = gitState.copy(
                     headCommitSha = remoteSnapshot.commitSha,
                     hasMergeConflicts = false,
                     updatedAtEpochMillis = now
                 )
+
                 val history = SyncHistory(
                     id = UUID.randomUUID().toString(),
                     projectId = project.id,
@@ -219,7 +289,8 @@ class GitSyncOrchestrator(
                     afterCommitSha = remoteSnapshot.commitSha,
                     preSyncSnapshotId = snapshotIds.firstOrNull(),
                     status = TaskStatus.COMPLETED,
-                    details = "원격 변경 반영 완료 (${plannedWrites.size}개 파일)",
+                    details =
+                        "원격 변경 반영 완료 (${plannedWrites.size}개 파일)",
                     timestampEpochMillis = now
                 )
 
@@ -229,7 +300,9 @@ class GitSyncOrchestrator(
                         projectId = project.id,
                         actor = "USER",
                         action = "GIT_PULL",
-                        targetSummary = "브랜치 '${gitState.currentBranch}' Pull 완료 (${plannedWrites.size}개 파일)",
+                        targetSummary =
+                            "브랜치 '${gitState.currentBranch}' Pull 완료 " +
+                                "(${plannedWrites.size}개 파일)",
                         outcome = "SUCCESS",
                         timestampEpochMillis = now
                     )
@@ -247,7 +320,12 @@ class GitSyncOrchestrator(
     }
 
     /**
-     * 기본 브랜치 보호 정책 및 Diff 검토 완료 여부를 확인한 뒤 원격으로 Push합니다.
+     * Diff 검토 및 브랜치 보호 정책을 통과한 경우에만 Push한다.
+     *
+     * deletedPaths:
+     * 원격 저장소에서 삭제할 파일의 상대 경로.
+     *
+     * 기존 호출부와의 호환성을 위해 기본값은 빈 Set이다.
      */
     suspend fun pushWithBranchGuard(
         project: Project,
@@ -256,35 +334,55 @@ class GitSyncOrchestrator(
         commitMessage: String,
         updatedFiles: Map<String, String>,
         isDiffReviewedByUser: Boolean,
-        deletedPaths: Set<String> = emptySet(),
-        forcePush: Boolean = false
+        forcePush: Boolean = false,
+        deletedPaths: Set<String> = emptySet()
     ): Result<GitSyncOutcome> = withContext(Dispatchers.IO) {
+
         if (!isSyncInProgress.compareAndSet(false, true)) {
             return@withContext Result.failure(
-                IllegalStateException("이미 GitHub 동기화 작업이 진행 중입니다. 중복 실행이 차단되었습니다.")
+                IllegalStateException(
+                    "이미 GitHub 동기화 작업이 진행 중입니다. " +
+                        "중복 실행이 차단되었습니다."
+                )
             )
         }
+
         try {
             runCatching {
-                val owner = gitState.repositoryOwner ?: error("연결된 GitHub 저장소 소유자가 없습니다.")
-                val repo = gitState.repositoryName ?: error("연결된 GitHub 저장소 이름이 없습니다.")
+                val owner = gitState.repositoryOwner
+                    ?: error("연결된 GitHub 저장소 소유자가 없습니다.")
 
-                // 추가/수정과 삭제가 동일 경로를 동시에 지정하면 모호하므로 차단합니다.
-                val overlappingPaths = updatedFiles.keys intersect deletedPaths
+                val repo = gitState.repositoryName
+                    ?: error("연결된 GitHub 저장소 이름이 없습니다.")
+
+                require(accessToken.isNotBlank()) {
+                    "GitHub 인증 토큰이 등록되지 않았습니다."
+                }
+
+                require(commitMessage.isNotBlank()) {
+                    "커밋 메시지를 입력해야 합니다."
+                }
+
+                require(
+                    updatedFiles.isNotEmpty() || deletedPaths.isNotEmpty()
+                ) {
+                    "Push할 변경 사항이 없습니다."
+                }
+
+                // 1. 수정 경로와 삭제 경로의 중복 확인
+                val overlappingPaths =
+                    updatedFiles.keys.intersect(deletedPaths)
+
                 require(overlappingPaths.isEmpty()) {
-                    "동일 파일이 수정과 삭제 대상으로 동시에 지정되었습니다: ${overlappingPaths.sorted().joinToString()}"
-                }
-                require((updatedFiles.keys + deletedPaths).all { path ->
-                    path.isNotBlank() && !path.startsWith("/") &&
-                        path.split('/').none { it == ".." || it.isBlank() }
-                }) { "유효하지 않은 상대 파일 경로가 포함되어 있습니다." }
-                require(updatedFiles.isNotEmpty() || deletedPaths.isNotEmpty()) {
-                    "Push할 파일 변경 사항이 없습니다."
+                    "동일한 파일을 수정과 삭제 대상으로 동시에 지정할 수 없습니다: " +
+                        overlappingPaths.joinToString()
                 }
 
-                val changedPaths = (updatedFiles.keys + deletedPaths).distinct().sorted()
+                // 2. 변경 대상 경로 전체 구성
+                val changedPaths =
+                    (updatedFiles.keys + deletedPaths).distinct().sorted()
 
-                // 1. 기본 브랜치 보호 및 Diff 사용자 검토 확인
+                // 3. 기본 브랜치 보호 및 사용자 Diff 검토 확인
                 val decision = branchGuardPolicy.validatePush(
                     gitState = gitState,
                     targetBranch = gitState.currentBranch,
@@ -293,11 +391,14 @@ class GitSyncOrchestrator(
                     isDiffReviewedByUser = isDiffReviewedByUser,
                     forcePush = forcePush
                 )
+
                 if (decision is GitBranchGuardPolicy.GuardDecision.Blocked) {
-                    throw IllegalStateException("Push 차단됨: ${decision.reason}")
+                    throw IllegalStateException(
+                        "Push 차단됨: ${decision.reason}"
+                    )
                 }
 
-                // 2. 원격 Push 실행 (네트워크 단절 시 로컬 파일 무손상 유지)
+                // 4. GitHub 원격 Push
                 val pushed = remoteClient.pushChanges(
                     request = RemotePushRequest(
                         owner = owner,
@@ -320,12 +421,15 @@ class GitSyncOrchestrator(
                     )
                 }
 
+                // 5. 성공한 경우에만 Git 상태 갱신
                 val now = System.currentTimeMillis()
+
                 val nextGitState = gitState.copy(
                     headCommitSha = pushed.commitSha,
                     hasUncommittedChanges = false,
                     updatedAtEpochMillis = now
                 )
+
                 val history = SyncHistory(
                     id = UUID.randomUUID().toString(),
                     projectId = project.id,
@@ -335,7 +439,13 @@ class GitSyncOrchestrator(
                     afterCommitSha = pushed.commitSha,
                     preSyncSnapshotId = null,
                     status = TaskStatus.COMPLETED,
-                    details = "브랜치 '${gitState.currentBranch}' Push 완료 (추가/수정 ${updatedFiles.size}개, 삭제 ${deletedPaths.size}개)",
+                    details = buildString {
+                        append(
+                            "브랜치 '${gitState.currentBranch}' Push 완료"
+                        )
+                        append(" (수정 ${updatedFiles.size}개")
+                        append(", 삭제 ${deletedPaths.size}개)")
+                    },
                     timestampEpochMillis = now
                 )
 
@@ -345,7 +455,13 @@ class GitSyncOrchestrator(
                         projectId = project.id,
                         actor = "USER",
                         action = "GIT_PUSH",
-                        targetSummary = "브랜치 '${gitState.currentBranch}' Push 완료 (${updatedFiles.size}개 파일)",
+                        targetSummary = buildString {
+                            append(
+                                "브랜치 '${gitState.currentBranch}' Push 완료"
+                            )
+                            append(" (수정 ${updatedFiles.size}개")
+                            append(", 삭제 ${deletedPaths.size}개)")
+                        },
                         outcome = "SUCCESS",
                         timestampEpochMillis = now
                     )
