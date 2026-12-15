@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Akashic Offline Code Editor</title>
+  <style>
+    :root {
+      --bg: #121417;
+      --gutter-bg: #181b20;
+      --border: #2a2f37;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #58a6ff;
+      --toolbar-bg: #161a1f;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      background: var(--bg); color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      overflow: hidden;
+    }
+    .app {
+      display: flex; flex-direction: column; width: 100%; height: 100%;
+    }
+    .toolbar {
+      display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+      padding: 6px 8px; background: var(--toolbar-bg);
+      border-bottom: 1px solid var(--border); font-size: 12px;
+    }
+    .toolbar button {
+      background: #21262d; color: var(--text); border: 1px solid var(--border);
+      border-radius: 4px; padding: 4px 8px; font-size: 12px; cursor: pointer;
+    }
+    .toolbar button:active { background: #30363d; }
+    .search-bar {
+      display: none; gap: 6px; padding: 6px 8px;
+      background: var(--toolbar-bg); border-bottom: 1px solid var(--border);
+    }
+    .search-bar.open { display: flex; flex-wrap: wrap; }
+    .search-bar input {
+      background: var(--bg); color: var(--text); border: 1px solid var(--border);
+      border-radius: 4px; padding: 4px 6px; font-size: 12px; flex: 1; min-width: 90px;
+    }
+    .editor-wrap {
+      position: relative; display: flex; flex: 1; overflow: hidden;
+    }
+    .gutter {
+      width: 48px; background: var(--gutter-bg); color: var(--muted);
+      border-right: 1px solid var(--border); padding: 10px 6px;
+      text-align: right; font-size: 13px; line-height: 1.5;
+      user-select: none; overflow: hidden; white-space: pre;
+    }
+    textarea#code-area {
+      flex: 1; background: var(--bg); color: var(--text);
+      border: none; outline: none; resize: none;
+      padding: 10px 12px; font-family: inherit;
+      font-size: 13px; line-height: 1.5; tab-size: 4;
+      white-space: pre; overflow: auto;
+    }
+    .statusbar {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 4px 10px; background: var(--toolbar-bg);
+      border-top: 1px solid var(--border); color: var(--muted); font-size: 11px;
+    }
+  </style>
+</head>
+<body>
+<div class="app">
+  <div class="toolbar">
+    <button type="button" id="btn-undo">Undo</button>
+    <button type="button" id="btn-redo">Redo</button>
+    <button type="button" id="btn-find">Find / Replace</button>
+    <button type="button" id="btn-indent">Tab</button>
+    <button type="button" id="btn-save">Save</button>
+  </div>
+  <div class="search-bar" id="search-bar">
+    <input type="text" id="find-input" placeholder="Find..." />
+    <input type="text" id="replace-input" placeholder="Replace..." />
+    <button type="button" id="btn-find-next">Next</button>
+    <button type="button" id="btn-replace-one">Replace</button>
+    <button type="button" id="btn-replace-all">All</button>
+  </div>
+  <div class="editor-wrap">
+    <div class="gutter" id="gutter">1</div>
+    <textarea id="code-area" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off"></textarea>
+  </div>
+  <div class="statusbar">
+    <span id="status-file">No file</span>
+    <span id="status-pos">Ln 1, Col 1</span>
+  </div>
+</div>
+
+<script>
+(function () {
+  const codeArea = document.getElementById('code-area');
+  const gutter = document.getElementById('gutter');
+  const statusFile = document.getElementById('status-file');
+  const statusPos = document.getElementById('status-pos');
+  const searchBar = document.getElementById('search-bar');
+  const findInput = document.getElementById('find-input');
+  const replaceInput = document.getElementById('replace-input');
+
+  const state = {
+    projectId: '',
+    relativePath: '',
+    language: 'text',
+    undoStack: [''],
+    redoStack: [],
+    changeTimer: null
+  };
+
+  function postToNative(payload) {
+    try {
+      if (window.AkashicEditorBridge && typeof window.AkashicEditorBridge.postMessage === 'function') {
+        window.AkashicEditorBridge.postMessage(JSON.stringify(payload));
+      }
+    } catch (err) {
+      console.error('Bridge postMessage failed', err);
+    }
+  }
+
+  function updateGutterAndStatus() {
+    const val = codeArea.value;
+    const lines = val.split('\n').length;
+    let nums = '';
+    for (let i = 1; i <= lines; i++) {
+      nums += i + (i < lines ? '\n' : '');
+    }
+    gutter.textContent = nums;
+    gutter.scrollTop = codeArea.scrollTop;
+
+    const pos = codeArea.selectionStart || 0;
+    const before = val.slice(0, pos);
+    const lineNum = before.split('\n').length;
+    const lastNl = before.lastIndexOf('\n');
+    const colNum = pos - lastNl;
+    statusPos.textContent = 'Ln ' + lineNum + ', Col ' + colNum + ' · ' + state.language;
+  }
+
+  function pushUndoSnapshot(val) {
+    const top = state.undoStack[state.undoStack.length - 1];
+    if (top !== val) {
+      state.undoStack.push(val);
+      if (state.undoStack.length > 100) state.undoStack.shift();
+      state.redoStack = [];
+    }
+  }
+
+  function emitContentChanged() {
+    clearTimeout(state.changeTimer);
+    state.changeTimer = setTimeout(function () {
+      if (!state.projectId || !state.relativePath) return;
+      postToNative({
+        action: 'CONTENT_CHANGED',
+        projectId: state.projectId,
+        relativePath: state.relativePath,
+        content: codeArea.value
+      });
+    }, 120);
+  }
+
+  function emitViewportChanged() {
+    if (!state.projectId || !state.relativePath) return;
+    const pos = codeArea.selectionStart || 0;
+    const before = codeArea.value.slice(0, pos);
+    const lineNum = before.split('\n').length;
+    const colNum = pos - before.lastIndexOf('\n');
+    postToNative({
+      action: 'VIEWPORT_CHANGED',
+      projectId: state.projectId,
+      relativePath: state.relativePath,
+      cursorLine: lineNum,
+      cursorColumn: colNum,
+      scrollOffsetY: Math.round(codeArea.scrollTop)
+    });
+  }
+
+  codeArea.addEventListener('input', function () {
+    pushUndoSnapshot(codeArea.value);
+    updateGutterAndStatus();
+    emitContentChanged();
+  });
+
+  codeArea.addEventListener('scroll', function () {
+    gutter.scrollTop = codeArea.scrollTop;
+  });
+
+  codeArea.addEventListener('click', function () {
+    updateGutterAndStatus();
+    emitViewportChanged();
+  });
+
+  codeArea.addEventListener('keyup', function () {
+    updateGutterAndStatus();
+    emitViewportChanged();
+  });
+
+  codeArea.addEventListener('keydown', function (e) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      requestSave();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      searchBar.classList.toggle('open');
+      if (searchBar.classList.contains('open')) findInput.focus();
+    } else if (e.key === 'Tab') {
+      e.preventDefault();
+      insertAtCursor('    ');
+    } else if (e.key === 'Enter') {
+      const pos = codeArea.selectionStart;
+      const before = codeArea.value.slice(0, pos);
+      const currentLine = before.slice(before.lastIndexOf('\n') + 1);
+      const indentMatch = currentLine.match(/^\s+/);
+      if (indentMatch) {
+        e.preventDefault();
+        insertAtCursor('\n' + indentMatch[0]);
+      }
+    }
+  });
+
+  function insertAtCursor(text) {
+    const start = codeArea.selectionStart;
+    const end = codeArea.selectionEnd;
+    codeArea.value = codeArea.value.slice(0, start) + text + codeArea.value.slice(end);
+    codeArea.selectionStart = codeArea.selectionEnd = start + text.length;
+    pushUndoSnapshot(codeArea.value);
+    updateGutterAndStatus();
+    emitContentChanged();
+  }
+
+  function requestSave() {
+    if (!state.projectId || !state.relativePath) return;
+    postToNative({
+      action: 'SAVE_REQUEST',
+      projectId: state.projectId,
+      relativePath: state.relativePath,
+      content: codeArea.value
+    });
+  }
+
+  document.getElementById('btn-undo').addEventListener('click', function () {
+    if (state.undoStack.length > 1) {
+      const current = state.undoStack.pop();
+      state.redoStack.push(current);
+      codeArea.value = state.undoStack[state.undoStack.length - 1];
+      updateGutterAndStatus();
+      emitContentChanged();
+    }
+  });
+
+  document.getElementById('btn-redo').addEventListener('click', function () {
+    if (state.redoStack.length > 0) {
+      const next = state.redoStack.pop();
+      state.undoStack.push(next);
+      codeArea.value = next;
+      updateGutterAndStatus();
+      emitContentChanged();
+    }
+  });
+
+  document.getElementById('btn-find').addEventListener('click', function () {
+    searchBar.classList.toggle('open');
+    if (searchBar.classList.contains('open')) findInput.focus();
+  });
+
+  document.getElementById('btn-indent').addEventListener('click', function () {
+    codeArea.focus();
+    insertAtCursor('    ');
+  });
+
+  document.getElementById('btn-save').addEventListener('click', requestSave);
+
+  document.getElementById('btn-find-next').addEventListener('click', function () {
+    const needle = findInput.value;
+    if (!needle) return;
+    const from = codeArea.selectionEnd || 0;
+    let idx = codeArea.value.indexOf(needle, from);
+    if (idx === -1) idx = codeArea.value.indexOf(needle, 0);
+    if (idx !== -1) {
+      codeArea.focus();
+      codeArea.setSelectionRange(idx, idx + needle.length);
+      updateGutterAndStatus();
+    }
+  });
+
+  document.getElementById('btn-replace-one').addEventListener('click', function () {
+    const needle = findInput.value;
+    if (!needle) return;
+    const selected = codeArea.value.slice(codeArea.selectionStart, codeArea.selectionEnd);
+    if (selected === needle) {
+      insertAtCursor(replaceInput.value);
+    }
+  });
+
+  document.getElementById('btn-replace-all').addEventListener('click', function () {
+    const needle = findInput.value;
+    if (!needle) return;
+    codeArea.value = codeArea.value.split(needle).join(replaceInput.value);
+    pushUndoSnapshot(codeArea.value);
+    updateGutterAndStatus();
+    emitContentChanged();
+  });
+
+  function handleNativeMessage(raw) {
+    try {
+      const msg = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (msg.action === 'OPEN_FILE') {
+        state.projectId = msg.projectId || '';
+        state.relativePath = msg.relativePath || '';
+        state.language = msg.language || 'text';
+        codeArea.value = msg.content || '';
+        state.undoStack = [codeArea.value];
+        state.redoStack = [];
+        statusFile.textContent = state.relativePath;
+        if (typeof msg.scrollOffsetY === 'number') {
+          codeArea.scrollTop = msg.scrollOffsetY;
+        }
+        updateGutterAndStatus();
+      } else if (msg.action === 'SAVE_COMPLETED') {
+        statusFile.textContent = state.relativePath + ' (Saved)';
+      }
+    } catch (err) {
+      postToNative({
+        action: 'EDITOR_ERROR',
+        projectId: state.projectId,
+        relativePath: state.relativePath,
+        errorMessage: String(err)
+      });
+    }
+  }
+
+  if (window.AkashicEditorBridge) {
+    window.AkashicEditorBridge.onmessage = function (event) {
+      handleNativeMessage(event.data);
+    };
+  }
+
+  updateGutterAndStatus();
+  postToNative({ action: 'EDITOR_READY', projectId: state.projectId });
+})();
+</script>
+</body>
+</html>
