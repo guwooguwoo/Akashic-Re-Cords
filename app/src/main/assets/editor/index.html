@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Akashic Offline Code Editor</title>
+  <style>
+    :root {
+      --bg: #111318;
+      --gutter-bg: #171a21;
+      --gutter-fg: #6b7280;
+      --fg: #e5e7eb;
+      --accent: #38bdf8;
+      --border: #262b36;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      overflow: hidden;
+    }
+    #editor-shell {
+      display: flex;
+      width: 100%;
+      height: 100%;
+    }
+    #gutter {
+      min-width: 46px;
+      padding: 12px 8px;
+      background: var(--gutter-bg);
+      color: var(--gutter-fg);
+      border-right: 1px solid var(--border);
+      text-align: right;
+      font-size: 13px;
+      line-height: 1.55;
+      user-select: none;
+      overflow: hidden;
+    }
+    #code-area {
+      flex: 1;
+      width: 100%;
+      height: 100%;
+      padding: 12px;
+      background: var(--bg);
+      color: var(--fg);
+      border: none;
+      outline: none;
+      resize: none;
+      font-family: inherit;
+      font-size: 14px;
+      line-height: 1.55;
+      tab-size: 4;
+      white-space: pre;
+      overflow: auto;
+      caret-color: var(--accent);
+    }
+  </style>
+</head>
+<body>
+  <div id="editor-shell">
+    <div id="gutter">1</div>
+    <textarea id="code-area" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off"></textarea>
+  </div>
+
+  <script>
+    (function () {
+      const textarea = document.getElementById('code-area');
+      const gutter = document.getElementById('gutter');
+      let currentProjectId = '';
+      let currentRelativePath = '';
+      let changeTimer = null;
+
+      function postToNative(payload) {
+        if (window.AkashicEditorBridge && typeof window.AkashicEditorBridge.postMessage === 'function') {
+          window.AkashicEditorBridge.postMessage(JSON.stringify(payload));
+        }
+      }
+
+      function updateLineNumbers() {
+        const lines = textarea.value.split('\n').length;
+        let html = '';
+        for (let i = 1; i <= lines; i++) {
+          html += i + '<br/>';
+        }
+        gutter.innerHTML = html;
+      }
+
+      function getCursorPosition() {
+        const pos = textarea.selectionStart || 0;
+        const before = textarea.value.slice(0, pos);
+        const lines = before.split('\n');
+        return {
+          line: lines.length,
+          column: lines[lines.length - 1].length + 1
+        };
+      }
+
+      textarea.addEventListener('scroll', function () {
+        gutter.scrollTop = textarea.scrollTop;
+      });
+
+      textarea.addEventListener('input', function () {
+        updateLineNumbers();
+        clearTimeout(changeTimer);
+        changeTimer = setTimeout(function () {
+          const cursor = getCursorPosition();
+          postToNative({
+            action: 'CONTENT_CHANGED',
+            projectId: currentProjectId,
+            relativePath: currentRelativePath,
+            content: textarea.value,
+            cursorLine: cursor.line,
+            cursorColumn: cursor.column,
+            scrollOffsetY: Math.round(textarea.scrollTop)
+          });
+        }, 120);
+      });
+
+      textarea.addEventListener('keydown', function (e) {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+          e.preventDefault();
+          const cursor = getCursorPosition();
+          postToNative({
+            action: 'SAVE_REQUEST',
+            projectId: currentProjectId,
+            relativePath: currentRelativePath,
+            content: textarea.value,
+            cursorLine: cursor.line,
+            cursorColumn: cursor.column,
+            scrollOffsetY: Math.round(textarea.scrollTop)
+          });
+        } else if (e.key === 'Tab') {
+          e.preventDefault();
+          const start = textarea.selectionStart;
+          const end = textarea.selectionEnd;
+          textarea.value = textarea.value.substring(0, start) + '    ' + textarea.value.substring(end);
+          textarea.selectionStart = textarea.selectionEnd = start + 4;
+          textarea.dispatchEvent(new Event('input'));
+        }
+      });
+
+      window.__akashicReceiveFromNative = function (rawJson) {
+        try {
+          const msg = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
+          if (!msg || !msg.action) return;
+          if (msg.action === 'OPEN_FILE') {
+            currentProjectId = msg.projectId || '';
+            currentRelativePath = msg.relativePath || '';
+            textarea.value = msg.content || '';
+            updateLineNumbers();
+            if (typeof msg.scrollOffsetY === 'number') {
+              textarea.scrollTop = msg.scrollOffsetY;
+              gutter.scrollTop = msg.scrollOffsetY;
+            }
+          }
+        } catch (err) {
+          postToNative({
+            action: 'EDITOR_ERROR',
+            projectId: currentProjectId,
+            relativePath: currentRelativePath,
+            errorMessage: String(err && err.message ? err.message : err)
+          });
+        }
+      };
+
+      if (window.AkashicEditorBridge) {
+        window.AkashicEditorBridge.onmessage = function (event) {
+          window.__akashicReceiveFromNative(event.data);
+        };
+      }
+
+      updateLineNumbers();
+      postToNative({ action: 'EDITOR_READY', projectId: currentProjectId });
+    })();
+  </script>
+</body>
+</html>
