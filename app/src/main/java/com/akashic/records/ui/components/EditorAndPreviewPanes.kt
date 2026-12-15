@@ -61,7 +61,7 @@ import com.akashic.records.core.model.ProjectType
 import com.akashic.records.core.model.StorageLocation
 import com.akashic.records.editor.bridge.EditorBridgeMessage
 import com.akashic.records.editor.bridge.EditorBridgeSecurityValidator
-import com.akashic.records.editor.preview.PreviewViewportPreset
+import com.akashic.records.ui.preview.PreviewViewportPreset
 import java.io.File
 
 /**
