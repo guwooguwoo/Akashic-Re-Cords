@@ -80,6 +80,16 @@ data class PreviewViewportPreset(
             densityScale = 1.0f
         )
 
+        val DESKTOP_WIDE = PreviewViewportPreset(
+            id = "desktop_wide",
+            label = "Desktop Wide (1440×900)",
+            category = PreviewDeviceCategory.DESKTOP,
+            widthDp = 1440,
+            heightDp = 900,
+            densityScale = 1.0f,
+            isLandscapeDefault = true
+        )
+
         val ALL_PRESETS: List<PreviewViewportPreset> = listOf(
             PHONE_COMPACT,
             PHONE_LARGE,
