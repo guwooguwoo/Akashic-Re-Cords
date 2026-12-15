@@ -7,6 +7,7 @@ enum class PreviewDeviceCategory {
     PHONE,
     FOLDABLE,
     TABLET,
+    DESKTOP,
     RESPONSIVE
 }
 
