@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import com.akashic.records.core.model.Artifact
 import com.akashic.records.core.model.ArtifactType
 import com.akashic.records.core.model.BuildRecord
+import com.akashic.records.core.model.FileChangeDiff
 import com.akashic.records.core.model.GitState
 import com.akashic.records.core.model.ProjectType
 import com.akashic.records.ui.PendingAiProposalUiState
@@ -230,7 +231,7 @@ fun AiProposalApprovalDialog(
                     )
                 }
                 HorizontalDivider()
-                pending.proposal.fileDiffs.forEach { diff ->
+                pending.proposal.fileDiffs.forEach { diff: FileChangeDiff ->
                     Surface(
                         tonalElevation = 2.dp,
                         modifier = Modifier.fillMaxWidth()
