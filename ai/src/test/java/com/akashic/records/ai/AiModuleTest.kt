@@ -102,9 +102,9 @@ class AiModuleTest {
             )
 
             // 1. 절단된 AI 응답 차단 검증
+            val tripleBacktick = "\u0060\u0060\u0060"
             val truncatedResp = AiCompletionResponse(
-                rawText = "
-```kotlin\nfun incomplete() {",
+                rawText = "${tripleBacktick}kotlin\nfun incomplete() {",
                 promptTokens = 10,
                 completionTokens = 20,
                 finishReason = "MAX_TOKENS"
