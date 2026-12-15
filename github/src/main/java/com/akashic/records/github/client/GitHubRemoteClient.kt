@@ -2,21 +2,18 @@ package com.akashic.records.github.client
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONArray
-import org.json.JSONObject
-import java.nio.ByteBuffer
-import java.nio.charset.CodingErrorAction
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Base64
-import java.util.LinkedHashMap
-import java.util.concurrent.TimeUnit
+import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
 
-// The remote data model and GitHubRemoteClient interface remain unchanged.
 data class RemoteRepositoryInfo(
     val owner: String,
     val name: String,
@@ -28,7 +25,7 @@ data class RemoteCommitSnapshot(
     val commitSha: String,
     val branch: String,
     val message: String,
-    val files: Map<String, String>
+    val files: Map<String, String> // relativePath -> content
 )
 
 data class RemotePushRequest(
@@ -42,15 +39,35 @@ data class RemotePushRequest(
     val forcePush: Boolean = false
 )
 
+/**
+ * GitHub 원격 저장소 통신 추상 인터페이스 (명세서 11장).
+ * 모든 메서드에서 전달받는 accessToken은 절대 로그나 예외 메시지에 기록하지 않습니다.
+ */
 interface GitHubRemoteClient {
-    suspend fun getRepositoryInfo(owner: String, repo: String, accessToken: String): Result<RemoteRepositoryInfo>
-    suspend fun fetchBranchSnapshot(owner: String, repo: String, branch: String, accessToken: String): Result<RemoteCommitSnapshot>
-    suspend fun pushChanges(request: RemotePushRequest, accessToken: String): Result<RemoteCommitSnapshot>
+    suspend fun getRepositoryInfo(
+        owner: String,
+        repo: String,
+        accessToken: String
+    ): Result<RemoteRepositoryInfo>
+
+    suspend fun fetchBranchSnapshot(
+        owner: String,
+        repo: String,
+        branch: String,
+        accessToken: String
+    ): Result<RemoteCommitSnapshot>
+
+    suspend fun pushChanges(
+        request: RemotePushRequest,
+        accessToken: String
+    ): Result<RemoteCommitSnapshot>
 
     companion object {
         fun sanitizeSensitiveMessage(raw: String, token: String?): String {
             var masked = raw
-            if (!token.isNullOrBlank()) masked = masked.replace(token, "***[REDACTED_TOKEN]***")
+            if (!token.isNullOrBlank()) {
+                masked = masked.replace(token, "***[REDACTED_TOKEN]***")
+            }
             return masked.replace(
                 Regex("""(gh[pousr]_[A-Za-z0-9_]{10,}|github_pat_[A-Za-z0-9_]{15,})"""),
                 "***[REDACTED_TOKEN]***"
@@ -60,22 +77,14 @@ interface GitHubRemoteClient {
 }
 
 /**
- * GitHub Git Data API 기반 원격 클라이언트.
- * 파일별 Contents API 호출 대신 Blob -> Tree -> Commit -> Ref 순서로
- * 모든 변경을 단일 커밋에 포함한다.
- *
- * RemoteCommitSnapshot은 텍스트 파일 모델이므로 바이너리 blob과 심볼릭 링크는
- * 조용히 누락하거나 손상시키지 않고 명시적으로 실패시킨다.
+ * GitHub Git Data API 기반 원격 저장소 클라이언트.
+ * 여러 파일 변경을 하나의 커밋으로 생성하고, non-force ref update로 브랜치를 갱신한다.
  */
 class HttpGitHubRemoteClient(
     private val apiBaseUrl: String = "https://api.github.com"
 ) : GitHubRemoteClient {
 
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .build()
+    private val apiRoot = apiBaseUrl.trimEnd('/')
 
     override suspend fun getRepositoryInfo(
         owner: String,
@@ -83,17 +92,16 @@ class HttpGitHubRemoteClient(
         accessToken: String
     ): Result<RemoteRepositoryInfo> = withContext(Dispatchers.IO) {
         runCatching {
-            require(accessToken.isNotBlank()) { "유효한 GitHub 인증 토큰이 필요합니다." }
-            val json = execute("GET", "repos/${segment(owner)}/${segment(repo)}", accessToken)
+            requireValidToken(accessToken)
+            val json = JSONObject(executeGet(repoUrl(owner, repo), accessToken))
             RemoteRepositoryInfo(
-                owner = json.optJSONObject("owner")?.optString("login")?.takeIf { it.isNotBlank() } ?: owner,
+                owner = owner,
                 name = json.optString("name", repo),
-                defaultBranch = json.optString("default_branch").ifBlank { "main" },
+                defaultBranch = json.optString("default_branch").takeIf { it.isNotBlank() }
+                    ?: error("기본 브랜치 정보를 확인할 수 없습니다."),
                 isPrivate = json.optBoolean("private", false)
             )
-        }.recoverCatching { error ->
-            throw safeFailure("저장소 정보 조회 실패", error, accessToken)
-        }
+        }.mapFailure(accessToken, "저장소 정보 조회 실패")
     }
 
     override suspend fun fetchBranchSnapshot(
@@ -103,11 +111,55 @@ class HttpGitHubRemoteClient(
         accessToken: String
     ): Result<RemoteCommitSnapshot> = withContext(Dispatchers.IO) {
         runCatching {
-            require(accessToken.isNotBlank()) { "유효한 GitHub 인증 토큰이 필요합니다." }
-            loadBranch(owner, repo, branch, accessToken).snapshot
-        }.recoverCatching { error ->
-            throw safeFailure("원격 브랜치 조회 실패", error, accessToken)
-        }
+            requireValidToken(accessToken)
+            val branchJson = JSONObject(executeGet(
+                "${repoUrl(owner, repo)}/branches/${segment(branch)}", accessToken
+            ))
+            val commitObject = branchJson.getJSONObject("commit")
+            val commitSha = commitObject.getString("sha")
+            val commitJson = JSONObject(executeGet(
+                "${repoUrl(owner, repo)}/git/commits/${segment(commitSha)}", accessToken
+            ))
+            val treeSha = commitJson.getJSONObject("tree").getString("sha")
+            val treeJson = JSONObject(executeGet(
+                "${repoUrl(owner, repo)}/git/trees/${segment(treeSha)}?recursive=1", accessToken
+            ))
+            check(!treeJson.optBoolean("truncated", false)) {
+                "원격 Git Tree가 너무 커서 전체 파일을 안전하게 가져올 수 없습니다."
+            }
+
+            val files = LinkedHashMap<String, String>()
+            val entries = treeJson.optJSONArray("tree") ?: JSONArray()
+            for (index in 0 until entries.length()) {
+                val entry = entries.getJSONObject(index)
+                val entryType = entry.optString("type")
+                if (entryType == "tree") continue
+                check(entryType == "blob" && entry.optString("mode") == "100644") {
+                    "현재 텍스트 파일 동기화에서 지원하지 않는 원격 항목입니다: ${entry.optString("path")}"
+                }
+                val path = entry.getString("path")
+                validateRelativePath(path)
+                val blobSha = entry.getString("sha")
+                val blobJson = JSONObject(executeGet(
+                    "${repoUrl(owner, repo)}/git/blobs/${segment(blobSha)}", accessToken
+                ))
+                val encoding = blobJson.optString("encoding")
+                check(encoding == "base64") {
+                    "지원하지 않는 원격 Blob 인코딩입니다: $path"
+                }
+                val encoded = blobJson.getString("content").filterNot(Char::isWhitespace)
+                val bytes = Base64.getDecoder().decode(encoded)
+                val content = StandardCharsets.UTF_8.newDecoder()
+                    .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+                files[path] = content
+            }
+            RemoteCommitSnapshot(
+                commitSha = commitSha,
+                branch = branch,
+                message = commitJson.optString("message"),
+                files = files
+            )
+        }.mapFailure(accessToken, "원격 브랜치 조회 실패")
     }
 
     override suspend fun pushChanges(
@@ -115,240 +167,154 @@ class HttpGitHubRemoteClient(
         accessToken: String
     ): Result<RemoteCommitSnapshot> = withContext(Dispatchers.IO) {
         runCatching {
-            require(accessToken.isNotBlank()) { "유효한 GitHub 인증 토큰이 필요합니다." }
+            requireValidToken(accessToken)
             require(!request.forcePush) { "강제 푸시(Force Push)는 보안 정책상 허용되지 않습니다." }
-            require(request.commitMessage.isNotBlank()) { "커밋 메시지를 입력해야 합니다." }
+            require(request.updatedFiles.keys.intersect(request.deletedPaths).isEmpty()) {
+                "동일 경로가 수정과 삭제 대상으로 중복 지정되었습니다."
+            }
+            (request.updatedFiles.keys + request.deletedPaths).forEach(::validateRelativePath)
             require(request.updatedFiles.isNotEmpty() || request.deletedPaths.isNotEmpty()) {
                 "Push할 파일 변경 사항이 없습니다."
             }
-
-            request.updatedFiles.keys.forEach(::validateRelativePath)
-            request.deletedPaths.forEach(::validateRelativePath)
-            require(request.updatedFiles.keys.intersect(request.deletedPaths).isEmpty()) {
-                "동일한 파일을 수정과 삭제 대상으로 동시에 지정할 수 없습니다."
+            require(request.expectedParentCommitSha.isNullOrBlank().not()) {
+                "기준 원격 커밋 SHA가 없어 안전한 Push를 진행할 수 없습니다. 먼저 Pull 또는 동기화 기준 설정을 해주세요."
             }
 
-            // Push 직전 원격 HEAD를 다시 읽어 미리보기 이후의 원격 변경을 감지한다.
-            val current = loadBranch(request.owner, request.repo, request.branch, accessToken)
-            val expected = request.expectedParentCommitSha
-            if (expected != null && expected != current.snapshot.commitSha) {
-                throw IllegalStateException(
-                    "원격 브랜치가 미리보기 이후 변경되었습니다. 원격 HEAD=${current.snapshot.commitSha}, 기준 HEAD=$expected. 다시 Fetch하고 Diff를 검토해 주세요."
-                )
+            val branchUrl = "${repoUrl(request.owner, request.repo)}/branches/${segment(request.branch)}"
+            val latestBranch = JSONObject(executeGet(branchUrl, accessToken))
+            val latestSha = latestBranch.getJSONObject("commit").getString("sha")
+            check(latestSha == request.expectedParentCommitSha) {
+                "원격 브랜치 HEAD가 변경되었습니다. 로컬 변경은 보존되었으며 다시 Pull/검토해야 합니다."
             }
 
+            val parentCommit = JSONObject(executeGet(
+                "${repoUrl(request.owner, request.repo)}/git/commits/${segment(latestSha)}", accessToken
+            ))
+            val baseTreeSha = parentCommit.getJSONObject("tree").getString("sha")
             val treeEntries = JSONArray()
 
-            // 수정/추가 파일마다 Git blob을 만들고 하나의 Tree에 포함한다.
-            for ((path, content) in request.updatedFiles.toSortedMap()) {
-                val blobJson = execute(
-                    "POST",
-                    "repos/${segment(request.owner)}/${segment(request.repo)}/git/blobs",
-                    accessToken,
-                    JSONObject()
-                        .put("content", content)
-                        .put("encoding", "utf-8")
-                )
-                val previousMode = current.fileModes[path]
-                val mode = if (previousMode == "100755") "100755" else "100644"
-                treeEntries.put(
-                    JSONObject()
-                        .put("path", path)
-                        .put("mode", mode)
-                        .put("type", "blob")
-                        .put("sha", blobJson.getString("sha"))
-                )
+            request.updatedFiles.toSortedMap().forEach { (path, content) ->
+                val blobBody = JSONObject()
+                    .put("content", content)
+                    .put("encoding", "utf-8")
+                val blob = JSONObject(executePost(
+                    "${repoUrl(request.owner, request.repo)}/git/blobs", accessToken, blobBody
+                ))
+                treeEntries.put(JSONObject()
+                    .put("path", path)
+                    .put("mode", "100644")
+                    .put("type", "blob")
+                    .put("sha", blob.getString("sha")))
+            }
+            request.deletedPaths.sorted().forEach { path ->
+                treeEntries.put(JSONObject()
+                    .put("path", path)
+                    .put("mode", "100644")
+                    .put("type", "blob")
+                    .put("sha", JSONObject.NULL))
             }
 
-            // 삭제는 Tree entry의 sha=null로 표현한다.
-            for (path in request.deletedPaths.sorted()) {
-                treeEntries.put(
-                    JSONObject()
-                        .put("path", path)
-                        .put("mode", "100644")
-                        .put("type", "blob")
-                        .put("sha", JSONObject.NULL)
-                )
-            }
+            val treeBody = JSONObject()
+                .put("base_tree", baseTreeSha)
+                .put("tree", treeEntries)
+            val newTree = JSONObject(executePost(
+                "${repoUrl(request.owner, request.repo)}/git/trees", accessToken, treeBody
+            ))
+            val commitBody = JSONObject()
+                .put("message", request.commitMessage.trim())
+                .put("tree", newTree.getString("sha"))
+                .put("parents", JSONArray().put(latestSha))
+            val newCommit = JSONObject(executePost(
+                "${repoUrl(request.owner, request.repo)}/git/commits", accessToken, commitBody
+            ))
+            val newCommitSha = newCommit.getString("sha")
 
-            val treeJson = execute(
-                "POST",
-                "repos/${segment(request.owner)}/${segment(request.repo)}/git/trees",
+            // force=false: 서버가 fast-forward가 아닌 갱신을 거부하도록 한다.
+            val refBody = JSONObject().put("sha", newCommitSha).put("force", false)
+            executePatch(
+                "${repoUrl(request.owner, request.repo)}/git/refs/heads/${segment(request.branch)}",
                 accessToken,
-                JSONObject()
-                    .put("base_tree", current.treeSha)
-                    .put("tree", treeEntries)
+                refBody
             )
-            val newTreeSha = treeJson.getString("sha")
 
-            val commitJson = execute(
-                "POST",
-                "repos/${segment(request.owner)}/${segment(request.repo)}/git/commits",
-                accessToken,
-                JSONObject()
-                    .put("message", request.commitMessage.trim())
-                    .put("tree", newTreeSha)
-                    .put("parents", JSONArray().put(current.snapshot.commitSha))
-            )
-            val newCommitSha = commitJson.getString("sha")
-
-            // force=false 고정. 원격 HEAD가 이동해 non-fast-forward가 되면 GitHub가 거부한다.
-            val refJson = execute(
-                "PATCH",
-                "repos/${segment(request.owner)}/${segment(request.repo)}/git/refs/heads/${segment(request.branch)}",
-                accessToken,
-                JSONObject()
-                    .put("sha", newCommitSha)
-                    .put("force", false)
-            )
-            val updatedRefSha = refJson.optJSONObject("object")?.optString("sha")
-            if (!updatedRefSha.isNullOrBlank() && updatedRefSha != newCommitSha) {
-                throw IllegalStateException("GitHub가 반환한 브랜치 HEAD가 생성한 커밋과 일치하지 않습니다.")
-            }
-
-            val mergedFiles = LinkedHashMap(current.snapshot.files)
-            mergedFiles.putAll(request.updatedFiles)
-            request.deletedPaths.forEach(mergedFiles::remove)
-
-            RemoteCommitSnapshot(
-                commitSha = newCommitSha,
-                branch = request.branch,
-                message = request.commitMessage.trim(),
-                files = mergedFiles
-            )
-        }.recoverCatching { error ->
-            throw safeFailure("원격 변경 반영 실패", error, accessToken)
-        }
+            // 실제 갱신된 트리 전체를 다시 조회해 반환한다.
+            fetchBranchSnapshot(owner = request.owner, repo = request.repo,
+                branch = request.branch, accessToken = accessToken).getOrThrow()
+        }.mapFailure(accessToken, "원격 변경 반영 실패")
     }
 
-    private data class LoadedBranch(
-        val snapshot: RemoteCommitSnapshot,
-        val treeSha: String,
-        val fileModes: Map<String, String>
-    )
-
-    private fun loadBranch(
-        owner: String,
-        repo: String,
-        branch: String,
-        token: String
-    ): LoadedBranch {
-        val prefix = "repos/${segment(owner)}/${segment(repo)}"
-        val branchJson = execute("GET", "$prefix/branches/${segment(branch)}", token)
-        val branchCommit = branchJson.getJSONObject("commit")
-        val commitSha = branchCommit.getString("sha")
-        val commitDetails = branchCommit.getJSONObject("commit")
-        val treeSha = commitDetails.getJSONObject("tree").getString("sha")
-        val message = commitDetails.optString("message", "")
-
-        val treeJson = execute("GET", "$prefix/git/trees/${segment(treeSha)}?recursive=1", token)
-        check(!treeJson.optBoolean("truncated", false)) {
-            "원격 파일 트리가 GitHub API 응답 한도를 초과했습니다. 전체 파일을 안전하게 확인할 수 없어 동기화를 중단했습니다."
-        }
-
-        val files = LinkedHashMap<String, String>()
-        val modes = LinkedHashMap<String, String>()
-        val entries = treeJson.optJSONArray("tree") ?: JSONArray()
-        for (index in 0 until entries.length()) {
-            val entry = entries.getJSONObject(index)
-            if (entry.optString("type") != "blob") continue
-
-            val path = entry.getString("path")
-            validateRelativePath(path)
-            val mode = entry.optString("mode", "100644")
-            check(mode == "100644" || mode == "100755") {
-                "지원하지 않는 Git 파일 형식입니다: $path (mode=$mode). 심볼릭 링크는 현재 동기화 모델에서 지원하지 않습니다."
-            }
-
-            val blobJson = execute("GET", "$prefix/git/blobs/${segment(entry.getString("sha"))}", token)
-            val encoding = blobJson.optString("encoding")
-            check(encoding == "base64") { "지원하지 않는 Git blob 인코딩입니다: $path" }
-            val encodedContent = blobJson.optString("content")
-            val bytes = Base64.getMimeDecoder().decode(encodedContent)
-            val text = try {
-                StandardCharsets.UTF_8.newDecoder()
-                    .onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(bytes))
-                    .toString()
-            } catch (_: Exception) {
-                throw IllegalStateException(
-                    "바이너리 또는 UTF-8이 아닌 파일은 현재 동기화 모델에서 안전하게 처리할 수 없습니다: $path"
-                )
-            }
-            files[path] = text
-            modes[path] = mode
-        }
-
-        return LoadedBranch(
-            snapshot = RemoteCommitSnapshot(
-                commitSha = commitSha,
-                branch = branch,
-                message = message,
-                files = files
-            ),
-            treeSha = treeSha,
-            fileModes = modes
-        )
+    private fun requireValidToken(token: String) {
+        require(token.isNotBlank()) { "유효한 GitHub 인증 토큰이 필요합니다." }
     }
 
-    private fun execute(
-        method: String,
-        path: String,
-        token: String,
-        jsonBody: JSONObject? = null
-    ): JSONObject {
-        val url = "${apiBaseUrl.trimEnd('/')}/${path.trimStart('/')}"
-        val body = jsonBody?.toString()?.toRequestBody(JSON_MEDIA_TYPE)
-        val builder = Request.Builder()
-            .url(url)
-            .header("Authorization", "Bearer $token")
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
-
-        when (method) {
-            "GET" -> builder.get()
-            "POST", "PATCH" -> builder.method(method, body ?: "{}".toRequestBody(JSON_MEDIA_TYPE))
-            else -> error("지원하지 않는 HTTP 메서드입니다: $method")
-        }
-
-        httpClient.newCall(builder.build()).execute().use { response ->
-            val responseText = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                val safeBody = GitHubRemoteClient.sanitizeSensitiveMessage(responseText.take(300), token)
-                throw IllegalStateException("GitHub API 오류 (HTTP ${response.code}): $safeBody")
-            }
-            return if (responseText.isBlank()) JSONObject() else JSONObject(responseText)
-        }
-    }
-
-    private fun validateRelativePath(path: String) {
-        require(path.isNotBlank()) { "파일 경로가 비어 있습니다." }
-        require(!path.startsWith('/') && !path.contains('\\') && !path.contains('\u0000')) {
-            "안전하지 않은 상대 파일 경로입니다: $path"
-        }
-        val segments = path.split('/')
-        require(segments.none { it.isBlank() || it == "." || it == ".." || it == ".git" }) {
-            "안전하지 않은 상대 파일 경로입니다: $path"
-        }
-    }
+    private fun repoUrl(owner: String, repo: String): String =
+        "$apiRoot/repos/${segment(owner)}/${segment(repo)}"
 
     private fun segment(value: String): String =
-        java.net.URLEncoder.encode(value, StandardCharsets.UTF_8.name()).replace("+", "%20")
+        URLEncoder.encode(value, StandardCharsets.UTF_8.name()).replace("+", "%20")
 
-    private fun safeFailure(prefix: String, error: Throwable, token: String): IllegalStateException {
-        val raw = error.message?.takeIf { it.isNotBlank() } ?: prefix
-        return IllegalStateException(
-            GitHubRemoteClient.sanitizeSensitiveMessage("$prefix: $raw", token)
-        )
+    private fun validateRelativePath(path: String) {
+        require(path.isNotBlank() && !path.startsWith("/") && '\\' !in path) {
+            "유효하지 않은 저장소 상대 경로입니다: $path"
+        }
+        require(path.split('/').none { it.isBlank() || it == "." || it == ".." }) {
+            "유효하지 않은 저장소 상대 경로입니다: $path"
+        }
     }
 
-    companion object {
-        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+    private fun <T> Result<T>.mapFailure(token: String, fallback: String): Result<T> =
+        recoverCatching { cause ->
+            throw IllegalStateException(
+                GitHubRemoteClient.sanitizeSensitiveMessage(cause.message ?: fallback, token),
+                cause
+            )
+        }
+
+    private fun executeGet(urlString: String, token: String): String =
+        execute(urlString, "GET", token, null)
+
+    private fun executePost(urlString: String, token: String, body: JSONObject): String =
+        execute(urlString, "POST", token, body.toString())
+
+    private fun executePatch(urlString: String, token: String, body: JSONObject): String =
+        execute(urlString, "PATCH", token, body.toString())
+
+    private fun execute(urlString: String, method: String, token: String, body: String?): String {
+        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+            if (body != null) {
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                doOutput = true
+            }
+            connectTimeout = 15_000
+            readTimeout = 30_000
+        }
+        try {
+            if (body != null) {
+                conn.outputStream.use { it.write(body.toByteArray(StandardCharsets.UTF_8)) }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val response = stream?.use {
+                BufferedReader(InputStreamReader(it, StandardCharsets.UTF_8)).readText()
+            }.orEmpty()
+            if (code !in 200..299) {
+                val safe = GitHubRemoteClient.sanitizeSensitiveMessage(response.take(240), token)
+                throw IllegalStateException("GitHub API 오류 (HTTP $code): $safe")
+            }
+            return response
+        } finally {
+            conn.disconnect()
+        }
     }
 }
 
-/** JVM 단위 테스트 및 오프라인 검증용 인메모리 원격 저장소 시뮬레이터. */
+/**
+ * JVM 단위 테스트 및 오프라인 검증용 인메모리 GitHub 원격 저장소 시뮬레이터.
+ */
 class FakeGitHubRemoteClient : GitHubRemoteClient {
     private val branches = LinkedHashMap<String, RemoteCommitSnapshot>()
     var simulateNetworkFailure: Boolean = false
@@ -366,7 +332,7 @@ class FakeGitHubRemoteClient : GitHubRemoteClient {
     ): Result<RemoteRepositoryInfo> = runCatching {
         check(!simulateNetworkFailure) { "네트워크 연결이 중단되었습니다." }
         require(accessToken.isNotBlank()) { "인증 토큰이 필요합니다." }
-        RemoteRepositoryInfo(owner, repo, "main", true)
+        RemoteRepositoryInfo(owner = owner, name = repo, defaultBranch = "main", isPrivate = true)
     }
 
     override suspend fun fetchBranchSnapshot(
@@ -378,7 +344,12 @@ class FakeGitHubRemoteClient : GitHubRemoteClient {
         check(!simulateNetworkFailure) { "네트워크 연결이 중단되었습니다." }
         require(accessToken.isNotBlank()) { "인증 토큰이 필요합니다." }
         branches["$owner/$repo:$branch"]
-            ?: RemoteCommitSnapshot("initial-sha", branch, "Initial", emptyMap())
+            ?: RemoteCommitSnapshot(
+                commitSha = "initial-sha",
+                branch = branch,
+                message = "Initial",
+                files = emptyMap()
+            )
     }
 
     override suspend fun pushChanges(
@@ -403,10 +374,15 @@ class FakeGitHubRemoteClient : GitHubRemoteClient {
         val mergedFiles = LinkedHashMap<String, String>()
         if (current != null) mergedFiles.putAll(current.files)
         mergedFiles.putAll(request.updatedFiles)
-        request.deletedPaths.forEach(mergedFiles::remove)
+        request.deletedPaths.forEach { mergedFiles.remove(it) }
 
         val newSha = computeDeterministicSha("${request.branch}|${request.commitMessage}|$mergedFiles")
-        val nextSnapshot = RemoteCommitSnapshot(newSha, request.branch, request.commitMessage, mergedFiles)
+        val nextSnapshot = RemoteCommitSnapshot(
+            commitSha = newSha,
+            branch = request.branch,
+            message = request.commitMessage,
+            files = mergedFiles
+        )
         branches[key] = nextSnapshot
         nextSnapshot
     }
