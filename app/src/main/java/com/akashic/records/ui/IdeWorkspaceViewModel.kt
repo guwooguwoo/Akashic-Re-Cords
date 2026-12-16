@@ -1,110 +1,134 @@
 package com.akashic.records.ui
 
+import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.akashic.records.ai.proposal.ProposedFileEdit
-import com.akashic.records.ai.provider.AiPromptContextFile
+import com.akashic.records.ai.provider.AiGenerationRequest
+import com.akashic.records.ai.provider.AiTaskCategory
+import com.akashic.records.backup.zip.ZipBackupMode
 import com.akashic.records.build.actions.WorkflowDispatchRequest
 import com.akashic.records.core.model.Artifact
 import com.akashic.records.core.model.ArtifactType
 import com.akashic.records.core.model.BuildRecord
 import com.akashic.records.core.model.ChangeProposal
 import com.akashic.records.core.model.Diagnostic
-import com.akashic.records.core.model.EditorSession
-import com.akashic.records.core.model.EditorSplitOrientation
-import com.akashic.records.core.model.EditorTab
+import com.akashic.records.core.model.DiagnosticSeverity
 import com.akashic.records.core.model.FileEntry
-import com.akashic.records.core.model.FileLocation
 import com.akashic.records.core.model.GitState
 import com.akashic.records.core.model.Project
 import com.akashic.records.core.model.ProjectType
-import com.akashic.records.core.model.Snapshot
-import com.akashic.records.core.model.SnapshotTrigger
 import com.akashic.records.core.model.StorageLocation
 import com.akashic.records.di.AkashicAppContainer
-import com.akashic.records.editor.bridge.EditorBridgeAction
 import com.akashic.records.editor.bridge.EditorBridgeMessage
 import com.akashic.records.editor.bridge.EditorBridgeSecurityValidator
-import com.akashic.records.editor.session.EditorSessionManager
-import com.akashic.records.project.create.ProjectCreationRequest
-import com.akashic.records.project.create.ProjectTemplateOption
-import com.akashic.records.project.manage.FileSortOrder
-import com.akashic.records.ui.preview.PreviewViewportPreset
+import com.akashic.records.editor.preview.PreviewViewportPreset
+import com.akashic.records.github.client.GitPushFileChange
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-
-enum class WorkspaceLayoutMode {
-    AUTO,
-    SMARTPHONE_FOCUS,
-    TABLET_SPLIT
-}
-
-enum class SmartphoneFocusSection {
+enum class MobileWorkspaceTab {
     EDITOR,
-    EXPLORER,
-    PREVIEW,
-    CONSOLE
+    PREVIEW
 }
+
+enum class ConsoleLogLevel {
+    INFO,
+    WARN,
+    ERROR,
+    RUNTIME
+}
+
+data class ConsoleLogItem(
+    val id: Long,
+    val timestamp: String,
+    val level: ConsoleLogLevel,
+    val message: String,
+    val lineNumber: Int? = null,
+    val hint: String? = null
+)
 
 data class PendingAiProposalUiState(
     val proposal: ChangeProposal,
-    val edits: List<ProposedFileEdit>,
-    val includedFiles: List<String>,
-    val containsSensitiveWarning: Boolean
+    val containsSensitiveWarning: Boolean,
+    val estimatedTokens: Int
 )
 
-data class IdeWorkspaceUiState(
-    val projects: List<Project> = emptyList(),
-    val isProjectsLoaded: Boolean = false,
-    val activeProject: Project? = null,
-    val fileEntries: List<FileEntry> = emptyList(),
-    val showHiddenFiles: Boolean = false,
-    val fileSearchQuery: String = "",
-    val fileSortOption: FileSortOrder = FileSortOrder.NAME_ASC,
-    val editorSession: EditorSession? = null,
-    val openFileContents: Map<String, String> = emptyMap(),
-    val fileVersions: Map<String, Long> = emptyMap(),
-    val isOfflineBundleReady: Boolean = false,
-    val bridgeSequence: Int = 0,
-    val pendingBridgeDispatch: EditorBridgeMessage? = null,
-    val diagnostics: List<Diagnostic> = emptyList(),
-    val consoleLogs: List<String> = emptyList(),
-    val isConsoleExpanded: Boolean = true,
-    val isPreviewVisible: Boolean = false,
-    val previewPreset: PreviewViewportPreset = PreviewViewportPreset.PHONE_LARGE,
-    val previewRefreshNonce: Int = 0,
-    val layoutMode: WorkspaceLayoutMode = WorkspaceLayoutMode.AUTO,
-    val smartphoneSection: SmartphoneFocusSection = SmartphoneFocusSection.EDITOR,
-    val isExplorerDrawerOpen: Boolean = false,
-    val pendingAiProposal: PendingAiProposalUiState? = null,
-    val gitState: GitState? = null,
-    val latestBuildRecord: BuildRecord? = null,
-    val buildArtifacts: List<Artifact> = emptyList(),
-    val snapshots: List<Snapshot> = emptyList(),
-    val statusBannerMessage: String? = null,
-    val isBusy: Boolean = false
-) {
-    val hasUnsavedChanges: Boolean
-        get() = editorSession?.groups?.any { group -> group.tabs.any { it.hasUnsavedDraft } } == true
-
-    val activeTab: EditorTab?
-        get() {
-            val session = editorSession ?: return null
-            val activeGroup = session.groups.firstOrNull { it.id == session.activeGroupId }
-                ?: session.groups.firstOrNull()
-                ?: return null
-            return activeGroup.tabs.firstOrNull { it.id == activeGroup.activeTabId }
-                ?: activeGroup.tabs.firstOrNull()
-        }
+enum class ActiveModalDialog {
+    NONE,
+    PROJECT_MANAGER,
+    NEW_PROJECT,
+    NEW_FILE,
+    NEW_FOLDER,
+    AI_ASSISTANT,
+    GITHUB_AND_BUILD,
+    SETTINGS
 }
 
+data class IdeWorkspaceUiState(
+    // 테마 및 레이아웃 상태 (MiniHub Midnight Dark / Daylight Light)
+    val isDarkTheme: Boolean = true,
+    val isSidebarOpen: Boolean = false,
+    val mobileTab: MobileWorkspaceTab = MobileWorkspaceTab.EDITOR,
+    val isConsoleExpanded: Boolean = true,
+    val isMobilePreviewFrame: Boolean = false,
+    val previewPreset: PreviewViewportPreset = PreviewViewportPreset.DESKTOP_WIDE,
+
+    // 프로젝트 및 파일 트리 상태
+    val projects: List<Project> = emptyList(),
+    val activeProject: Project? = null,
+    val fileEntries: List<FileEntry> = emptyList(),
+    val collapsedFolders: Set<String> = emptySet(),
+    val openTabs: List<String> = emptyList(),
+    val dirtyTabs: Set<String> = emptySet(),
+    val activeFilePath: String? = null,
+    val activeFileContent: String = "",
+    val totalProjectBytes: Long = 0L,
+
+    // 편집기 상태 (MiniHub 스타일 경로바 / 저장상태 / 찾기 / 커서 / 브리지)
+    val isSaving: Boolean = false,
+    val saveStatusText: String = "저장됨",
+    val isFindBarOpen: Boolean = false,
+    val findQuery: String = "",
+    val cursorLine: Int = 1,
+    val cursorColumn: Int = 1,
+    val bridgeSequence: Int = 0,
+    val pendingBridgeDispatch: EditorBridgeMessage? = null,
+
+    // 정적 진단 및 콘솔 로그
+    val diagnostics: List<Diagnostic> = emptyList(),
+    val selectedDiagnosticIndex: Int = 0,
+    val consoleLogs: List<ConsoleLogItem> = emptyList(),
+    val previewRefreshNonce: Int = 0,
+
+    // 모달 및 작업 상태
+    val activeModal: ActiveModalDialog = ActiveModalDialog.NONE,
+    val newNodeParentFolder: String = "",
+    val pendingAiProposal: PendingAiProposalUiState? = null,
+    val gitState: GitState? = null,
+    val hasGitHubToken: Boolean = false,
+    val latestBuild: BuildRecord? = null,
+    val artifacts: List<Artifact> = emptyList(),
+    val operationStatusLog: String = "준비 완료",
+    val isBusy: Boolean = false,
+    val statusBannerMessage: String? = null
+)
+
+/**
+ * MiniHub의 민첩한 모바일 IDE 워크플로우와 아카식 레코드의 안전 규칙(스냅샷 우선 저장,
+ * AI Diff 승인 게이트, WebView 출처 격리, Keystore 토큰 보호)을 통합 조율하는 ViewModel입니다.
+ */
 class IdeWorkspaceViewModel(
     private val container: AkashicAppContainer
 ) : ViewModel() {
@@ -112,37 +136,101 @@ class IdeWorkspaceViewModel(
     private val _uiState = MutableStateFlow(IdeWorkspaceUiState())
     val uiState: StateFlow<IdeWorkspaceUiState> = _uiState.asStateFlow()
 
-    /** 편집 버퍼와 탭 상태는 프로젝트마다 별도 관리한다. */
-    private var editorSessionManager: EditorSessionManager? = null
+    private val draftBuffer = mutableMapOf<String, String>()
+    private var autoSaveJob: Job? = null
+    private var analysisJob: Job? = null
+    private var consoleIdSeed = 1L
 
     init {
-        initializeWorkspace()
+        loadInitialWorkspace()
     }
 
-    private fun initializeWorkspace() {
+    private fun loadInitialWorkspace() {
         viewModelScope.launch {
-            // 실제 Room 메타데이터를 사용한다. 디렉터리 이름으로 가짜 프로젝트 ID를 만들지 않는다.
-            val initialProjects = container.database.projectDao()
-                .observeAllProjects()
-                .first()
-                .map { it.toDomain() }
-
-            _uiState.update {
-                it.copy(
-                    projects = initialProjects,
-                    isProjectsLoaded = true,
-                    isOfflineBundleReady = false
-                )
+            val savedProjects = runCatching {
+                container.database.projectDao().observeAll()
             }
-            appendLog("SYSTEM", "프로젝트 메타데이터 로드 완료: ${initialProjects.size}개")
-            appendLog("SYSTEM", "오프라인 편집기 번들은 별도 검증 전까지 준비 완료로 표시하지 않습니다.")
+            // 초기 프로젝트 목록 로드 (샘플/데모 자동 생성 없음)
+            refreshProjectList(selectFirstIfNone = true)
+        }
+    }
 
-            // 앱 시작 시 프로젝트를 자동 생성하거나 임의로 열지 않는다.
-            // 사용자가 프로젝트 목록에서 직접 선택한 경우에만 IDE로 진입한다.
+    fun refreshProjectList(selectFirstIfNone: Boolean = false) {
+        viewModelScope.launch {
+            runCatching {
+                container.database.projectDao().getAllProjectsOnce().map { it.toDomain() }
+            }.onSuccess { list ->
+                val currentActiveId = _uiState.value.activeProject?.id
+                val targetProject = list.find { it.id == currentActiveId }
+                    ?: if (selectFirstIfNone) list.firstOrNull() else null
 
-            container.database.projectDao().observeAllProjects().collect { entities ->
-                val projects = entities.map { it.toDomain() }
-                _uiState.update { it.copy(projects = projects) }
+                _uiState.update { state ->
+                    state.copy(
+                        projects = list,
+                        hasGitHubToken = runCatching { container.gitHubAuthManager.hasStoredToken() }.getOrDefault(false)
+                    )
+                }
+
+                if (targetProject != null) {
+                    openProject(targetProject)
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            activeProject = null,
+                            fileEntries = emptyList(),
+                            openTabs = emptyList(),
+                            dirtyTabs = emptySet(),
+                            activeFilePath = null,
+                            activeFileContent = "",
+                            totalProjectBytes = 0L,
+                            diagnostics = emptyList()
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                notifyBanner("프로젝트 목록 로드 실패: ${err.message}")
+            }
+        }
+    }
+
+    fun openProject(project: Project) {
+        viewModelScope.launch {
+            autoSaveJob?.cancel()
+            draftBuffer.clear()
+            runCatching {
+                val entries = container.database.fileEntryDao()
+                    .getEntriesForProjectOnce(project.id)
+                    .map { it.toDomain() }
+                val totalBytes = entries.filter { !it.isDirectory }.sumOf { it.sizeBytes }
+                val firstEditable = entries.firstOrNull { !it.isDirectory && isTextEditable(it.relativePath) }
+                    ?: entries.firstOrNull { !it.isDirectory }
+
+                _uiState.update {
+                    it.copy(
+                        activeProject = project,
+                        fileEntries = entries,
+                        collapsedFolders = emptySet(),
+                        openTabs = listOfNotNull(firstEditable?.relativePath),
+                        dirtyTabs = emptySet(),
+                        activeFilePath = null,
+                        activeFileContent = "",
+                        totalProjectBytes = totalBytes,
+                        diagnostics = emptyList(),
+                        selectedDiagnosticIndex = 0,
+                        gitState = GitState(
+                            projectId = project.id,
+                            repositoryOwner = project.githubRepositoryOwner ?: "",
+                            repositoryName = project.githubRepositoryName ?: "",
+                            currentBranch = project.defaultBranch ?: "main"
+                        )
+                    )
+                }
+
+                if (firstEditable != null) {
+                    selectFile(firstEditable.relativePath)
+                }
+            }.onFailure { err ->
+                notifyBanner("프로젝트 열기 실패: ${err.message}")
             }
         }
     }
@@ -151,706 +239,907 @@ class IdeWorkspaceViewModel(
         name: String,
         description: String,
         type: ProjectType,
-        useTemplate: Boolean
+        useStarterTemplate: Boolean
     ) {
         viewModelScope.launch {
             _uiState.update { it.copy(isBusy = true) }
-            val request = ProjectCreationRequest(
+            val result = container.projectCreator.createProject(
                 name = name,
                 description = description,
                 type = type,
-                templateOption = if (useTemplate) {
-                    ProjectTemplateOption.STARTER_TEMPLATE
-                } else {
-                    ProjectTemplateOption.EMPTY
-                },
-                useInternalStorage = true
+                useStarterTemplate = useStarterTemplate
             )
-            container.projectCreator.createProject(request)
-                .onSuccess { created ->
-                    _uiState.update { state ->
-                        state.copy(
-                            projects = (state.projects.filterNot { it.id == created.id } + created),
-                            isBusy = false,
-                            statusBannerMessage = "프로젝트 생성 완료: ${created.name}"
-                        )
-                    }
-                    appendLog("INFO", "프로젝트 생성 완료: ${created.name} (${created.type})")
-                    selectProject(created)
-                }
-                .onFailure { error ->
-                    _uiState.update {
-                        it.copy(isBusy = false, statusBannerMessage = "프로젝트 생성 실패: ${error.message}")
-                    }
-                    appendLog("ERROR", "프로젝트 생성 실패: ${error.message}")
-                }
+            result.onSuccess { created ->
+                _uiState.update { it.copy(isBusy = false, activeModal = ActiveModalDialog.NONE) }
+                refreshProjectList(selectFirstIfNone = false)
+                openProject(created)
+                notifyBanner("프로젝트 '${created.name}' 생성 완료")
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusy = false) }
+                notifyBanner("프로젝트 생성 실패: ${err.message}")
+            }
         }
     }
 
-    fun selectProject(project: Project) {
-        val manager = container.createEditorSessionManager(project.id)
-        editorSessionManager = manager
-        _uiState.update {
-            it.copy(
-                activeProject = project,
-                editorSession = manager.sessionFlow.value,
-                openFileContents = emptyMap(),
-                fileVersions = emptyMap(),
-                diagnostics = emptyList(),
-                gitState = null,
-                buildArtifacts = emptyList(),
-                latestBuildRecord = null,
-                pendingAiProposal = null,
-                statusBannerMessage = "프로젝트 열림: ${project.name}"
-            )
-        }
-        appendLog("INFO", "프로젝트 열기: ${project.name}")
-        refreshFileTree()
-    }
-
-    fun refreshFileTree() {
-        val project = _uiState.value.activeProject ?: return
+    fun importZipFromUri(context: Context, uri: Uri, projectNameHint: String) {
         viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, operationStatusLog = "ZIP 아카이브 검증 및 가져오는 중…") }
             runCatching {
-                container.projectFileManager.searchEntries(
-                    projectId = project.id,
-                    query = _uiState.value.fileSearchQuery,
-                    includeHidden = _uiState.value.showHiddenFiles,
-                    sortOrder = _uiState.value.fileSortOption
-                )
-            }.onSuccess { entries ->
-                _uiState.update { it.copy(fileEntries = entries) }
-            }.onFailure { error ->
-                appendLog("ERROR", "파일 목록 조회 실패: ${error.message}")
+                val tempZip = File(container.tempImportDir, "import_${System.currentTimeMillis()}.zip")
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    tempZip.outputStream().use { output -> input.copyTo(output) }
+                } ?: error("선택한 ZIP 파일을 열 수 없습니다.")
+
+                try {
+                    val cleanName = projectNameHint
+                        .removeSuffix(".zip")
+                        .ifBlank { "imported_${System.currentTimeMillis() % 10000}" }
+                    container.projectImporter.importFromZip(
+                        zipFile = tempZip,
+                        projectName = cleanName,
+                        preserveGitHistory = false
+                    ).getOrThrow()
+                } finally {
+                    tempZip.delete()
+                }
+            }.onSuccess { imported ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        activeModal = ActiveModalDialog.NONE,
+                        operationStatusLog = "ZIP 가져오기 완료: ${imported.name}"
+                    )
+                }
+                refreshProjectList(selectFirstIfNone = false)
+                openProject(imported)
+                notifyBanner("ZIP 프로젝트 '${imported.name}' 가져오기 완료")
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        operationStatusLog = "ZIP 가져오기 실패: ${err.message}"
+                    )
+                }
+                notifyBanner("ZIP 가져오기 실패: ${err.message}")
             }
         }
     }
 
-    fun updateFileSearchQuery(query: String) {
-        _uiState.update { it.copy(fileSearchQuery = query) }
-        refreshFileTree()
-    }
-
-    fun toggleShowHiddenFiles() {
-        _uiState.update { it.copy(showHiddenFiles = !it.showHiddenFiles) }
-        refreshFileTree()
-    }
-
-    fun openFileInEditor(relativePath: String) {
+    fun exportProjectZip() {
         val project = _uiState.value.activeProject ?: return
-        val root = project.storageLocation as? StorageLocation.InternalStorage ?: run {
-            appendLog("WARNING", "현재 편집기는 내부 저장소 프로젝트만 파일 열기를 지원합니다.")
-            return
+        val rootPath = (project.storageLocation as? StorageLocation.InternalStorage)?.rootAbsolutePath ?: return
+        viewModelScope.launch {
+            saveCurrentFileNow()
+            _uiState.update { it.copy(isBusy = true) }
+            val result = container.zipBackupEngine.exportProjectZip(
+                projectId = project.id,
+                projectName = project.name,
+                projectRootDir = File(rootPath),
+                mode = ZipBackupMode.STANDARD
+            )
+            result.onSuccess { report ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        operationStatusLog = "ZIP 백업 생성 완료: ${report.zipFile.name} (${report.includedFileCount}개 파일)"
+                    )
+                }
+                notifyBanner("ZIP 내보내기 완료: ${report.zipFile.name}")
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusy = false) }
+                notifyBanner("ZIP 내보내기 실패: ${err.message}")
+            }
         }
-        val manager = editorSessionManager ?: return
+    }
+
+    // --- 파일 트리 & 다중 탭 ---
+
+    fun toggleFolderExpanded(folderPath: String) {
+        _uiState.update { state ->
+            val next = state.collapsedFolders.toMutableSet()
+            if (!next.add(folderPath)) next.remove(folderPath)
+            state.copy(collapsedFolders = next)
+        }
+    }
+
+    fun selectFile(relativePath: String) {
+        val project = _uiState.value.activeProject ?: return
+        val rootPath = (project.storageLocation as? StorageLocation.InternalStorage)?.rootAbsolutePath ?: return
 
         viewModelScope.launch {
-            val cached = manager.getDocumentState(relativePath)?.content
-                ?: _uiState.value.openFileContents[relativePath]
-            val content = cached ?: container.fileStorage.readText(
-                FileLocation.InternalFile(root.rootAbsolutePath, relativePath)
-            ).getOrElse { error ->
-                appendLog("ERROR", "파일 열기 실패($relativePath): ${error.message}")
-                return@launch
+            val currentPath = _uiState.value.activeFilePath
+            if (currentPath != null && currentPath != relativePath && _uiState.value.dirtyTabs.contains(currentPath)) {
+                saveFileInternal(project, rootPath, currentPath, _uiState.value.activeFileContent)
             }
-            val version = _uiState.value.fileVersions[relativePath]
-                ?: _uiState.value.fileEntries.firstOrNull { it.relativePath == relativePath }?.version
-                ?: 1L
 
-            manager.openFileTab(relativePath, content, version)
-            val session = manager.sessionFlow.value
-            val nextSequence = _uiState.value.bridgeSequence + 1
-            _uiState.update {
-                it.copy(
-                    editorSession = session,
-                    openFileContents = it.openFileContents + (relativePath to content),
-                    fileVersions = it.fileVersions + (relativePath to version),
-                    bridgeSequence = nextSequence,
-                    pendingBridgeDispatch = EditorBridgeMessage(
-                        action = EditorBridgeAction.OPEN_FILE,
-                        projectId = project.id,
-                        relativePath = relativePath,
-                        content = content,
-                        language = languageForPath(relativePath)
-                    ),
-                    smartphoneSection = SmartphoneFocusSection.EDITOR,
-                    isExplorerDrawerOpen = false
-                )
-            }
-            runStaticAnalysisForFile(relativePath, content, version)
-        }
-    }
-
-    fun selectTab(groupId: String, tabId: String) {
-        val manager = editorSessionManager ?: return
-        val project = _uiState.value.activeProject ?: return
-        val currentSession = manager.sessionFlow.value
-        val tab = currentSession.groups.firstOrNull { it.id == groupId }
-            ?.tabs?.firstOrNull { it.id == tabId } ?: return
-        val content = manager.getDocumentState(tab.fileRelativePath)?.content
-            ?: _uiState.value.openFileContents[tab.fileRelativePath].orEmpty()
-        manager.openFileTab(tab.fileRelativePath, content, tab.baseFileVersion, groupId)
-        val activeTab = manager.sessionFlow.value.groups
-            .firstOrNull { it.id == groupId }?.tabs?.firstOrNull { it.fileRelativePath == tab.fileRelativePath }
-        _uiState.update {
-            it.copy(
-                editorSession = manager.sessionFlow.value,
-                bridgeSequence = it.bridgeSequence + 1,
-                pendingBridgeDispatch = if (activeTab != null) {
-                    EditorBridgeMessage(
-                        action = EditorBridgeAction.OPEN_FILE,
-                        projectId = project.id,
-                        relativePath = tab.fileRelativePath,
-                        content = content,
-                        language = languageForPath(tab.fileRelativePath),
-                        cursorLine = tab.cursorLine,
-                        cursorColumn = tab.cursorColumn,
-                        scrollOffsetY = tab.scrollOffsetY
-                    )
-                } else it.pendingBridgeDispatch
-            )
-        }
-    }
-
-    fun closeTab(groupId: String, tabId: String) {
-        val manager = editorSessionManager ?: return
-        manager.closeTab(groupId, tabId)
-        _uiState.update { it.copy(editorSession = manager.sessionFlow.value) }
-    }
-
-    fun toggleSplitEditor() {
-        val manager = editorSessionManager ?: return
-        val current = manager.sessionFlow.value.splitOrientation
-        val next = when (current) {
-            EditorSplitOrientation.NONE -> EditorSplitOrientation.HORIZONTAL
-            EditorSplitOrientation.HORIZONTAL -> EditorSplitOrientation.VERTICAL
-            EditorSplitOrientation.VERTICAL -> EditorSplitOrientation.NONE
-        }
-        manager.setSplitOrientation(next)
-        _uiState.update {
-            it.copy(editorSession = manager.sessionFlow.value, statusBannerMessage = "편집기 분할 모드: $next")
-        }
-    }
-
-    /** 화면 방향에 맞는 편집기 분할을 지정한다. 이미 같은 방향이면 세션을 변경하지 않는다. */
-    fun setEditorSplitOrientation(orientation: EditorSplitOrientation) {
-        val manager = editorSessionManager ?: return
-        if (manager.sessionFlow.value.splitOrientation == orientation) return
-        manager.setSplitOrientation(orientation)
-        _uiState.update {
-            it.copy(editorSession = manager.sessionFlow.value, statusBannerMessage = "편집기 배치: $orientation")
-        }
-    }
-
-    fun onCodeEdited(
-        relativePath: String,
-        newContent: String,
-        cursorLine: Int = 1,
-        cursorColumn: Int = 1,
-        scrollOffsetY: Int = 0
-    ) {
-        val manager = editorSessionManager ?: return
-        manager.updateDocumentContent(relativePath, newContent)
-        manager.sessionFlow.value.groups
-            .flatMap { it.tabs }
-            .filter { it.fileRelativePath == relativePath }
-            .forEach { tab ->
-                manager.updateTabViewportState(
-                    tabId = tab.id,
-                    cursorLine = cursorLine,
-                    cursorColumn = cursorColumn,
-                    selectionStart = tab.selectionStartOffset,
-                    selectionEnd = tab.selectionEndOffset,
-                    scrollOffsetY = scrollOffsetY,
-                    foldedRanges = tab.foldedRanges
-                )
-            }
-        _uiState.update {
-            it.copy(
-                editorSession = manager.sessionFlow.value,
-                openFileContents = it.openFileContents + (relativePath to newContent)
-            )
-        }
-        val version = _uiState.value.fileVersions[relativePath] ?: 1L
-        runStaticAnalysisForFile(relativePath, newContent, version)
-    }
-
-    fun onWebBridgePayloadReceived(rawPayload: String, sourceOrigin: String, isMainFrame: Boolean) {
-        val project = _uiState.value.activeProject ?: return
-        val manager = editorSessionManager ?: return
-        when (val outcome = container.bridgeValidator.validateIncomingMessage(
-            rawPayload = rawPayload,
-            sourceOrigin = sourceOrigin,
-            isMainFrame = isMainFrame,
-            expectedProjectId = project.id
-        )) {
-            is EditorBridgeSecurityValidator.ValidationOutcome.Rejected -> {
-                appendLog("WARNING", "Editor Bridge 보안 차단: ${outcome.reason}")
-            }
-            is EditorBridgeSecurityValidator.ValidationOutcome.Accepted -> {
-                val message = outcome.message
-                when (message.action) {
-                    EditorBridgeAction.EDITOR_READY -> {
-                        val tab = _uiState.value.activeTab ?: return
-                        val content = _uiState.value.openFileContents[tab.fileRelativePath].orEmpty()
-                        _uiState.update {
-                            it.copy(
-                                bridgeSequence = it.bridgeSequence + 1,
-                                pendingBridgeDispatch = EditorBridgeMessage(
-                                    action = EditorBridgeAction.OPEN_FILE,
-                                    projectId = project.id,
-                                    relativePath = tab.fileRelativePath,
-                                    content = content,
-                                    language = languageForPath(tab.fileRelativePath)
-                                )
-                            )
-                        }
-                    }
-                    EditorBridgeAction.CONTENT_CHANGED -> {
-                        val path = message.relativePath ?: return
-                        val content = message.content ?: return
-                        onCodeEdited(
-                            relativePath = path,
-                            newContent = content,
-                            cursorLine = message.cursorLine ?: 1,
-                            cursorColumn = message.cursorColumn ?: 1,
-                            scrollOffsetY = message.scrollOffsetY ?: 0
-                        )
-                    }
-                    EditorBridgeAction.SAVE_REQUEST -> {
-                        val path = message.relativePath ?: return
-                        message.content?.let { onCodeEdited(path, it) }
-                        saveFile(path)
-                    }
-                    EditorBridgeAction.VIEWPORT_CHANGED -> {
-                        val tab = _uiState.value.activeTab ?: return
-                        manager.updateTabViewportState(
-                            tabId = tab.id,
-                            cursorLine = message.cursorLine ?: tab.cursorLine,
-                            cursorColumn = message.cursorColumn ?: tab.cursorColumn,
-                            selectionStart = tab.selectionStartOffset,
-                            selectionEnd = tab.selectionEndOffset,
-                            scrollOffsetY = message.scrollOffsetY ?: tab.scrollOffsetY,
-                            foldedRanges = tab.foldedRanges
-                        )
-                        _uiState.update { it.copy(editorSession = manager.sessionFlow.value) }
-                    }
-                    EditorBridgeAction.EDITOR_ERROR -> {
-                        appendLog("ERROR", "편집기 WebView 오류: ${message.errorMessage ?: "알 수 없는 오류"}")
-                    }
-                    else -> Unit
+            runCatching {
+                val cached = draftBuffer[relativePath]
+                if (cached != null) {
+                    cached
+                } else {
+                    val file = File(rootPath, relativePath)
+                    if (!file.exists() || file.isDirectory) ""
+                    else if (!isTextEditable(relativePath)) "// 바이너리 파일입니다: $relativePath"
+                    else container.fileStorage.readText(file).getOrThrow()
                 }
-            }
-        }
-    }
-
-    fun saveActiveFile() {
-        _uiState.value.activeTab?.let { saveFile(it.fileRelativePath) }
-    }
-
-    fun saveFile(relativePath: String) {
-        val project = _uiState.value.activeProject ?: return
-        val root = project.storageLocation as? StorageLocation.InternalStorage ?: run {
-            appendLog("ERROR", "현재 저장 기능은 내부 저장소 프로젝트만 지원합니다.")
-            return
-        }
-        val content = _uiState.value.openFileContents[relativePath] ?: return
-        val location = FileLocation.InternalFile(root.rootAbsolutePath, relativePath)
-
-        viewModelScope.launch {
-            container.fileLockManager.withFileLock<Unit>(project.id, relativePath, "ManualSave") {
-                if (container.fileStorage.exists(location)) {
-                    val snapshotResult = container.snapshotManager.createAndVerifySnapshot(
-                        project = project,
-                        location = location,
-                        trigger = SnapshotTrigger.AUTO_SAVE
-                    )
-                    if (snapshotResult.isFailure) {
-                        appendLog(
-                            "ERROR",
-                            "스냅샷 생성 실패로 저장이 중단되었습니다: ${snapshotResult.exceptionOrNull()?.message}"
-                        )
-                        return@withFileLock
-                    }
-                    snapshotResult.getOrNull()?.let { snapshot ->
-                        _uiState.update { it.copy(snapshots = listOf(snapshot) + it.snapshots.take(29)) }
-                    }
+            }.onSuccess { text ->
+                val tabs = _uiState.value.openTabs.toMutableList()
+                if (!tabs.contains(relativePath)) {
+                    if (tabs.size >= 8) tabs.removeAt(0)
+                    tabs.add(relativePath)
                 }
 
-                container.fileStorage.writeTextSafely(location, content)
-                    .onSuccess {
-                        val nextVersion = (_uiState.value.fileVersions[relativePath] ?: 1L) + 1L
-                        editorSessionManager?.markDocumentSaved(relativePath, nextVersion)
-                        _uiState.update {
-                            it.copy(
-                                editorSession = editorSessionManager?.sessionFlow?.value,
-                                fileVersions = it.fileVersions + (relativePath to nextVersion),
-                                previewRefreshNonce = it.previewRefreshNonce + 1,
-                                statusBannerMessage = "저장 완료: $relativePath (v$nextVersion)"
-                            )
-                        }
-                        appendLog("INFO", "파일 안전 저장 완료: $relativePath (v$nextVersion)")
-                        refreshFileTree()
-                    }
-                    .onFailure { error -> appendLog("ERROR", "파일 저장 실패($relativePath): ${error.message}") }
-                Unit
+                _uiState.update { state ->
+                    state.copy(
+                        activeFilePath = relativePath,
+                        activeFileContent = text,
+                        openTabs = tabs,
+                        isSidebarOpen = false,
+                        cursorLine = 1,
+                        cursorColumn = 1,
+                        saveStatusText = if (state.dirtyTabs.contains(relativePath)) "저장 중…" else "저장됨",
+                        bridgeSequence = state.bridgeSequence + 1,
+                        pendingBridgeDispatch = EditorBridgeMessage.OpenFile(
+                            projectId = project.id,
+                            relativePath = relativePath,
+                            content = text,
+                            language = detectLanguage(relativePath),
+                            isReadOnly = !isTextEditable(relativePath)
+                        )
+                    )
+                }
+                scheduleStaticAnalysis(project.id, relativePath, text)
+            }.onFailure { err ->
+                notifyBanner("파일 읽기 실패: ${err.message}")
+            }
+        }
+    }
+
+    fun closeTab(relativePath: String) {
+        val currentTabs = _uiState.value.openTabs
+        if (!currentTabs.contains(relativePath)) return
+        val nextTabs = currentTabs.filterNot { it == relativePath }
+        draftBuffer.remove(relativePath)
+
+        _uiState.update { state ->
+            state.copy(
+                openTabs = nextTabs,
+                dirtyTabs = state.dirtyTabs - relativePath
+            )
+        }
+
+        if (_uiState.value.activeFilePath == relativePath) {
+            val nextFile = nextTabs.lastOrNull()
+            if (nextFile != null) {
+                selectFile(nextFile)
+            } else {
+                _uiState.update {
+                    it.copy(
+                        activeFilePath = null,
+                        activeFileContent = "",
+                        diagnostics = emptyList()
+                    )
+                }
             }
         }
     }
 
     fun createNewFile(relativePath: String) {
         val project = _uiState.value.activeProject ?: return
-        viewModelScope.launch {
-            container.projectFileManager.createFile(project, relativePath, "")
-                .onSuccess {
-                    appendLog("INFO", "새 파일 생성: $relativePath")
-                    refreshFileTree()
-                    openFileInEditor(relativePath)
-                }
-                .onFailure { error -> appendLog("ERROR", "파일 생성 실패: ${error.message}") }
-        }
-    }
-
-    fun deleteFileWithSnapshot(relativePath: String) {
-        val project = _uiState.value.activeProject ?: return
-        viewModelScope.launch {
-            container.projectFileManager.deleteSafelyWithBackup(project, relativePath)
-                .onSuccess { report ->
-                    val removedPaths = report.affectedFilePaths.toSet()
-                    _uiState.update { state ->
-                        state.copy(
-                            openFileContents = state.openFileContents - removedPaths,
-                            fileVersions = state.fileVersions - removedPaths,
-                            diagnostics = state.diagnostics.filterNot { it.fileRelativePath in removedPaths }
-                        )
-                    }
-                    appendLog("INFO", "사전 백업 후 삭제 완료: $relativePath (${report.affectedFilePaths.size}개 파일)")
-                    refreshFileTree()
-                }
-                .onFailure { error -> appendLog("ERROR", "파일 삭제 실패: ${error.message}") }
-        }
-    }
-
-    private fun runStaticAnalysisForFile(relativePath: String, content: String, fileVersion: Long) {
-        val project = _uiState.value.activeProject ?: return
-        val fileDiagnostics = container.staticAnalyzer.analyzeFile(
-            projectId = project.id,
-            fileRelativePath = relativePath,
-            content = content,
-            fileVersion = fileVersion
-        )
-        _uiState.update { state ->
-            val otherFiles = state.diagnostics.filterNot { it.fileRelativePath == relativePath }
-            state.copy(diagnostics = otherFiles + fileDiagnostics)
-        }
-    }
-
-    /**
-     * 현재 소스에는 실제 API 호출을 수행하는 AiProviderAdapter 구현체가 등록되어 있지 않다.
-     * 따라서 임의의 주석/가짜 diff를 AI 제안으로 만들지 않고, 안전한 컨텍스트만 준비한 뒤 연결 상태를 알린다.
-     */
-    fun generateAiImprovementProposal(userPrompt: String) {
-        val project = _uiState.value.activeProject ?: return
-        val tab = _uiState.value.activeTab ?: run {
-            _uiState.update { it.copy(statusBannerMessage = "AI 요청 전에 편집할 파일을 열어 주세요.") }
-            return
-        }
-        if (userPrompt.isBlank()) {
-            _uiState.update { it.copy(statusBannerMessage = "AI 요청 내용을 입력해 주세요.") }
-            return
-        }
-
-        val currentContent = _uiState.value.openFileContents[tab.fileRelativePath].orEmpty()
-        val currentVersion = _uiState.value.fileVersions[tab.fileRelativePath] ?: tab.baseFileVersion
-        val safeContext = runCatching {
-            container.aiContextPrivacyFilter.prepareSafeContext(
-                selectedFiles = listOf(
-                    AiPromptContextFile(
-                        relativePath = tab.fileRelativePath,
-                        content = currentContent,
-                        fileVersion = currentVersion
-                    )
-                )
-            )
-        }.getOrElse { error ->
-            _uiState.update { it.copy(statusBannerMessage = "AI 컨텍스트 준비 실패: ${error.message}") }
-            appendLog("ERROR", "AI 컨텍스트 준비 실패: ${error.message}")
-            return
-        }
-
-        val warningParts = buildList {
-            if (safeContext.excludedSensitiveFiles.isNotEmpty()) {
-                add("민감 파일 제외 ${safeContext.excludedSensitiveFiles.size}개")
-            }
-            if (safeContext.maskedSecretCount > 0) add("비밀값 마스킹 ${safeContext.maskedSecretCount}개")
-            if (safeContext.truncatedFiles.isNotEmpty()) add("길이 제한 파일 ${safeContext.truncatedFiles.size}개")
-        }
-        val detail = if (warningParts.isEmpty()) "컨텍스트 보안 검사 완료" else warningParts.joinToString(", ")
-        val message = "AI 제공자 어댑터가 아직 연결되지 않아 요청을 전송하거나 변경 제안을 생성하지 않았습니다. ($detail)"
-        _uiState.update {
-            it.copy(
-                pendingAiProposal = null,
-                statusBannerMessage = message
-            )
-        }
-        appendLog("WARNING", "$message 프로젝트=${project.name}, 요청=${userPrompt.trim().take(120)}")
-    }
-
-    fun approveAndApplyAiProposal() {
-        val project = _uiState.value.activeProject ?: return
-        val pending = _uiState.value.pendingAiProposal ?: return
-        val manager = editorSessionManager
+        val rootPath = (project.storageLocation as? StorageLocation.InternalStorage)?.rootAbsolutePath ?: return
+        val normalized = relativePath.trim().trimStart('/')
+        if (normalized.isEmpty()) return
 
         viewModelScope.launch {
-            val approval = container.aiProposalOrchestrator.approveProposal(pending.proposal)
-            val result = container.aiProposalOrchestrator.applyApprovedProposal(
-                project = project,
-                proposal = pending.proposal,
-                approval = approval,
-                approvedEdits = pending.edits,
-                currentCommitSha = _uiState.value.gitState?.headCommitSha,
-                currentFileVersions = _uiState.value.fileVersions
+            val initialContent = defaultTemplateForExtension(normalized)
+            val result = container.projectFileManager.createFile(
+                projectId = project.id,
+                projectRootDir = File(rootPath),
+                relativePath = normalized,
+                initialContent = initialContent
             )
             result.onSuccess {
-                pending.edits.forEach { edit ->
-                    val nextVersion = (_uiState.value.fileVersions[edit.targetRelativePath] ?: 1L) + 1L
-                    manager?.openFileTab(edit.targetRelativePath, edit.proposedFullContent, nextVersion)
-                    manager?.updateDocumentContent(edit.targetRelativePath, edit.proposedFullContent)
-                    manager?.markDocumentSaved(edit.targetRelativePath, nextVersion)
-                    _uiState.update { state ->
-                        state.copy(
-                            openFileContents = state.openFileContents + (edit.targetRelativePath to edit.proposedFullContent),
-                            fileVersions = state.fileVersions + (edit.targetRelativePath to nextVersion),
-                            bridgeSequence = state.bridgeSequence + 1,
-                            pendingBridgeDispatch = EditorBridgeMessage(
-                                action = EditorBridgeAction.OPEN_FILE,
-                                projectId = project.id,
-                                relativePath = edit.targetRelativePath,
-                                content = edit.proposedFullContent,
-                                language = languageForPath(edit.targetRelativePath)
-                            )
-                        )
-                    }
-                    runStaticAnalysisForFile(edit.targetRelativePath, edit.proposedFullContent, nextVersion)
-                }
-                _uiState.update {
-                    it.copy(
-                        editorSession = manager?.sessionFlow?.value,
-                        pendingAiProposal = null,
-                        previewRefreshNonce = it.previewRefreshNonce + 1,
-                        statusBannerMessage = "AI 변경 제안 승인 및 안전 적용 완료"
-                    )
-                }
-                appendLog("INFO", "사용자 승인 AI 변경 제안 적용 완료")
-                refreshFileTree()
-            }.onFailure { error ->
-                _uiState.update {
-                    it.copy(pendingAiProposal = null, statusBannerMessage = "AI 변경 적용 차단: ${error.message}")
-                }
-                appendLog("ERROR", "AI 변경 적용 차단: ${error.message}")
+                refreshProjectEntries(project.id, File(rootPath))
+                selectFile(normalized)
+                notifyBanner("파일 생성: $normalized")
+            }.onFailure { err ->
+                notifyBanner("파일 생성 실패: ${err.message}")
             }
         }
     }
 
-    fun rejectAiProposal() {
+    fun createNewFolder(relativePath: String) {
+        val project = _uiState.value.activeProject ?: return
+        val rootPath = (project.storageLocation as? StorageLocation.InternalStorage)?.rootAbsolutePath ?: return
+        val normalized = relativePath.trim().trimStart('/')
+        if (normalized.isEmpty()) return
+
+        viewModelScope.launch {
+            val result = container.projectFileManager.createDirectory(
+                projectId = project.id,
+                projectRootDir = File(rootPath),
+                relativePath = normalized
+            )
+            result.onSuccess {
+                refreshProjectEntries(project.id, File(rootPath))
+                notifyBanner("폴더 생성: $normalized")
+            }.onFailure { err ->
+                notifyBanner("폴더 생성 실패: ${err.message}")
+            }
+        }
+    }
+
+    fun deleteEntry(relativePath: String) {
+        val project = _uiState.value.activeProject ?: return
+        val rootPath = (project.storageLocation as? StorageLocation.InternalStorage)?.rootAbsolutePath ?: return
+
+        viewModelScope.launch {
+            val result = container.projectFileManager.deletePathSafely(
+                projectId = project.id,
+                projectRootDir = File(rootPath),
+                relativePath = relativePath
+            )
+            result.onSuccess {
+                draftBuffer.remove(relativePath)
+                closeTab(relativePath)
+                refreshProjectEntries(project.id, File(rootPath))
+                notifyBanner("스냅샷 백업 후 삭제 완료: $relativePath")
+            }.onFailure { err ->
+                notifyBanner("안전 삭제 차단: ${err.message}")
+            }
+        }
+    }
+
+    private suspend fun refreshProjectEntries(projectId: String, rootDir: File) {
+        val entries = container.database.fileEntryDao()
+            .getEntriesForProjectOnce(projectId)
+            .map { it.toDomain() }
+        val totalBytes = entries.filter { !it.isDirectory }.sumOf { it.sizeBytes }
         _uiState.update {
             it.copy(
-                pendingAiProposal = null,
-                statusBannerMessage = "AI 변경 제안이 거부되었습니다. 원본 파일은 변경되지 않았습니다."
+                fileEntries = entries,
+                totalProjectBytes = totalBytes
             )
-        }
-        appendLog("INFO", "사용자가 AI 변경 제안을 거부했습니다.")
-    }
-
-    /** 저장소 연결 정보 설정 UI가 아직 없으므로 임의의 owner/repository를 만들지 않는다. */
-    fun triggerGitHubSync(commitMessage: String) {
-        val project = _uiState.value.activeProject ?: return
-        val git = _uiState.value.gitState
-        if (git?.repositoryOwner.isNullOrBlank() || git?.repositoryName.isNullOrBlank()) {
-            val message = "GitHub 저장소가 설정되지 않았습니다. 저장소 owner/repository 연결 기능을 먼저 설정해야 합니다."
-            _uiState.update { it.copy(statusBannerMessage = message) }
-            appendLog("WARNING", message)
-            return
-        }
-
-        viewModelScope.launch {
-            val token = container.gitHubAuthManager.getPersonalAccessToken().getOrElse { error ->
-                val message = "GitHub 인증 토큰을 찾을 수 없습니다: ${error.message}"
-                _uiState.update { it.copy(statusBannerMessage = message) }
-                appendLog("ERROR", message)
-                return@launch
-            }
-            val message = "GitHub Push는 변경 diff를 사용자에게 표시하고 명시적으로 검토받는 UI가 준비된 뒤 사용할 수 있습니다."
-            _uiState.update { it.copy(statusBannerMessage = message) }
-            appendLog("WARNING", "$message (프로젝트=${project.name}, 토큰은 저장소에서만 읽음)")
-            // GitSyncOrchestrator는 isDiffReviewedByUser=true인 경우에만 Push를 허용한다.
-            // 현재 화면에는 diff 검토/승인 절차가 없으므로 원격 변경을 전송하지 않는다.
-            // 토큰은 보안 저장소에서 읽었으며 로그나 UI 상태에는 노출하지 않는다.
-            @Suppress("UNUSED_VARIABLE") val authenticatedToken = token
         }
     }
 
-    /** 원격 빌드 요청은 실제 저장소 연결이 설정된 경우에만 실행하고, QUEUED를 성공으로 취급하지 않는다. */
-    fun triggerRemoteBuild(artifactType: ArtifactType) {
+    // --- 편집기 입력, 400ms 디바운스 스냅샷 저장, 기호 툴바 & 찾기 ---
+
+    fun onEditorContentEdited(newContent: String) {
         val project = _uiState.value.activeProject ?: return
-        val git = _uiState.value.gitState
-        if (git?.repositoryOwner.isNullOrBlank() || git?.repositoryName.isNullOrBlank()) {
-            val message = "원격 빌드에 사용할 GitHub 저장소가 설정되지 않았습니다."
-            _uiState.update { it.copy(statusBannerMessage = message) }
-            appendLog("WARNING", message)
-            return
-        }
+        val path = _uiState.value.activeFilePath ?: return
+        val rootPath = (project.storageLocation as? StorageLocation.InternalStorage)?.rootAbsolutePath ?: return
 
-        if (artifactType != ArtifactType.DEBUG_APK) {
-            val message = "현재 저장소에 등록된 android-build.yml은 Debug APK 빌드만 지원합니다. RELEASE APK/AAB 워크플로를 추가하기 전에는 요청할 수 없습니다."
-            _uiState.update { it.copy(statusBannerMessage = message) }
-            appendLog("WARNING", message)
-            return
-        }
-
-        viewModelScope.launch {
-            val token = container.gitHubAuthManager.getPersonalAccessToken().getOrElse { error ->
-                val message = "원격 빌드 인증 토큰을 찾을 수 없습니다: ${error.message}"
-                _uiState.update { it.copy(statusBannerMessage = message) }
-                appendLog("ERROR", message)
-                return@launch
-            }
-            val repository = git ?: return@launch
-            val workflowName = "android-build.yml"
-            val request = WorkflowDispatchRequest(
-                owner = repository.repositoryOwner!!,
-                repo = repository.repositoryName!!,
-                workflowFileName = workflowName,
-                branch = repository.currentBranch,
-                requestedArtifactType = artifactType
+        draftBuffer[path] = newContent
+        _uiState.update { state ->
+            state.copy(
+                activeFileContent = newContent,
+                dirtyTabs = state.dirtyTabs + path,
+                saveStatusText = "저장 중…"
             )
-            val requested = container.remoteBuildOrchestrator.requestRemoteBuild(
-                projectId = project.id,
-                request = request,
-                accessToken = token
-            ).getOrElse { error ->
-                val message = "원격 빌드 요청 실패: ${error.message}"
-                _uiState.update { it.copy(statusBannerMessage = message) }
-                appendLog("ERROR", message)
-                return@launch
-            }
-            _uiState.update {
-                it.copy(
-                    latestBuildRecord = requested,
-                    statusBannerMessage = "원격 빌드가 접수되었습니다. 현재 상태: ${requested.status}"
+        }
+
+        scheduleStaticAnalysis(project.id, path, newContent)
+
+        autoSaveJob?.cancel()
+        autoSaveJob = viewModelScope.launch {
+            delay(400L)
+            saveFileInternal(project, rootPath, path, newContent)
+        }
+    }
+
+    fun saveCurrentFileNow() {
+        val project = _uiState.value.activeProject ?: return
+        val path = _uiState.value.activeFilePath ?: return
+        val rootPath = (project.storageLocation as? StorageLocation.InternalStorage)?.rootAbsolutePath ?: return
+        autoSaveJob?.cancel()
+        viewModelScope.launch {
+            saveFileInternal(project, rootPath, path, _uiState.value.activeFileContent)
+        }
+    }
+
+    private suspend fun saveFileInternal(
+        project: Project,
+        rootPath: String,
+        relativePath: String,
+        content: String
+    ) {
+        _uiState.update { it.copy(isSaving = true, saveStatusText = "저장 중…") }
+        val result = container.projectFileManager.saveFileWithSnapshot(
+            projectId = project.id,
+            projectRootDir = File(rootPath),
+            relativePath = relativePath,
+            newContent = content
+        )
+        result.onSuccess {
+            draftBuffer.remove(relativePath)
+            val entries = container.database.fileEntryDao()
+                .getEntriesForProjectOnce(project.id)
+                .map { it.toDomain() }
+            val totalBytes = entries.filter { !it.isDirectory }.sumOf { it.sizeBytes }
+
+            _uiState.update { state ->
+                state.copy(
+                    isSaving = false,
+                    saveStatusText = "저장됨",
+                    dirtyTabs = state.dirtyTabs - relativePath,
+                    fileEntries = entries,
+                    totalProjectBytes = totalBytes,
+                    previewRefreshNonce = state.previewRefreshNonce + 1
                 )
             }
-            appendLog("BUILD", "원격 빌드 접수: ${requested.status} / $workflowName")
+        }.onFailure { err ->
+            _uiState.update {
+                it.copy(
+                    isSaving = false,
+                    saveStatusText = "저장 실패"
+                )
+            }
+            notifyBanner("자동 저장 실패(원본 보호됨): ${err.message}")
+        }
+    }
 
-            val syncResult = container.remoteBuildOrchestrator.syncBuildExecution(
-                owner = repository.repositoryOwner!!,
-                repo = repository.repositoryName!!,
-                currentRecord = requested,
-                accessToken = token,
-                artifactStorageDir = container.artifactsRootDir,
-                existingProjectArtifacts = _uiState.value.buildArtifacts
+    fun insertSymbolSnippet(snippet: String, cursorOffset: Int) {
+        val project = _uiState.value.activeProject ?: return
+        val path = _uiState.value.activeFilePath ?: return
+        _uiState.update { state ->
+            state.copy(
+                bridgeSequence = state.bridgeSequence + 1,
+                pendingBridgeDispatch = EditorBridgeMessage.InsertSnippet(
+                    projectId = project.id,
+                    relativePath = path,
+                    snippet = snippet,
+                    cursorOffset = cursorOffset
+                )
             )
-            syncResult.onSuccess { snapshot ->
-                val status = snapshot.buildRecord.status
-                _uiState.update {
-                    it.copy(
-                        latestBuildRecord = snapshot.buildRecord,
-                        buildArtifacts = it.buildArtifacts + snapshot.verifiedArtifacts,
-                        diagnostics = it.diagnostics + snapshot.buildDiagnostics,
-                        statusBannerMessage = "원격 빌드 상태: $status"
+        }
+    }
+
+    fun toggleFindBar() {
+        _uiState.update { it.copy(isFindBarOpen = !it.isFindBarOpen) }
+    }
+
+    fun updateFindQuery(query: String) {
+        _uiState.update { it.copy(findQuery = query) }
+    }
+
+    fun findNextMatch() {
+        val project = _uiState.value.activeProject ?: return
+        val path = _uiState.value.activeFilePath ?: return
+        val query = _uiState.value.findQuery
+        if (query.isEmpty()) return
+
+        _uiState.update { state ->
+            state.copy(
+                bridgeSequence = state.bridgeSequence + 1,
+                pendingBridgeDispatch = EditorBridgeMessage.FindNext(
+                    projectId = project.id,
+                    relativePath = path,
+                    query = query
+                )
+            )
+        }
+    }
+
+    fun clearActiveEditorContent() {
+        val project = _uiState.value.activeProject ?: return
+        val path = _uiState.value.activeFilePath ?: return
+        onEditorContentEdited("")
+        _uiState.update { state ->
+            state.copy(
+                bridgeSequence = state.bridgeSequence + 1,
+                pendingBridgeDispatch = EditorBridgeMessage.OpenFile(
+                    projectId = project.id,
+                    relativePath = path,
+                    content = "",
+                    language = detectLanguage(path),
+                    isReadOnly = false
+                )
+            )
+        }
+    }
+
+    fun jumpToError(direction: Int) {
+        val errors = _uiState.value.diagnostics.filter { it.severity == DiagnosticSeverity.ERROR }
+        if (errors.isEmpty()) return
+        val currentIdx = _uiState.value.selectedDiagnosticIndex
+        val nextIdx = (currentIdx + direction + errors.size) % errors.size
+        val target = errors[nextIdx]
+        val project = _uiState.value.activeProject ?: return
+        val path = _uiState.value.activeFilePath ?: return
+
+        _uiState.update { state ->
+            state.copy(
+                selectedDiagnosticIndex = nextIdx,
+                bridgeSequence = state.bridgeSequence + 1,
+                pendingBridgeDispatch = EditorBridgeMessage.JumpToLine(
+                    projectId = project.id,
+                    relativePath = path,
+                    line = target.line
+                )
+            )
+        }
+    }
+
+    private fun scheduleStaticAnalysis(projectId: String, relativePath: String, content: String) {
+        analysisJob?.cancel()
+        analysisJob = viewModelScope.launch {
+            delay(150L)
+            val results = container.staticAnalyzer.analyzeFile(
+                projectId = projectId,
+                relativePath = relativePath,
+                content = content
+            )
+            val errors = results.filter { it.severity == DiagnosticSeverity.ERROR }
+            _uiState.update { state ->
+                state.copy(
+                    diagnostics = results,
+                    selectedDiagnosticIndex = 0,
+                    bridgeSequence = state.bridgeSequence + 1,
+                    pendingBridgeDispatch = EditorBridgeMessage.SetDiagnostics(
+                        projectId = projectId,
+                        relativePath = relativePath,
+                        errorLines = errors.map { it.line },
+                        messages = errors.map { "L${it.line}: ${it.message}" }
+                    )
+                )
+            }
+        }
+    }
+
+    // --- WebView 브리지 보안 수신 ---
+
+    fun onEditorBridgeMessage(rawPayload: String, sourceOrigin: String, isMainFrame: Boolean) {
+        val activeProject = _uiState.value.activeProject ?: return
+        val activePath = _uiState.value.activeFilePath
+
+        val validation = container.bridgeValidator.validateIncomingMessage(
+            rawJson = rawPayload,
+            sourceOrigin = sourceOrigin,
+            isMainFrame = isMainFrame,
+            expectedProjectId = activeProject.id,
+            allowedRelativePath = activePath
+        )
+
+        if (validation.isFailure) {
+            appendConsoleLog(
+                ConsoleLogLevel.WARN,
+                "보안 브리지 차단: ${validation.exceptionOrNull()?.message}"
+            )
+            return
+        }
+
+        val json = JSONObject(rawPayload)
+        when (json.optString("action")) {
+            EditorBridgeSecurityValidator.ACTION_EDITOR_READY -> {
+                val path = _uiState.value.activeFilePath ?: return
+                val content = _uiState.value.activeFileContent
+                _uiState.update { state ->
+                    state.copy(
+                        bridgeSequence = state.bridgeSequence + 1,
+                        pendingBridgeDispatch = EditorBridgeMessage.OpenFile(
+                            projectId = activeProject.id,
+                            relativePath = path,
+                            content = content,
+                            language = detectLanguage(path),
+                            isReadOnly = !isTextEditable(path)
+                        )
                     )
                 }
-                appendLog("BUILD", "원격 빌드 상태 동기화: $status / 검증 산출물 ${snapshot.verifiedArtifacts.size}개")
-            }.onFailure { error ->
-                val message = "빌드 상태 동기화 실패: ${error.message}"
-                _uiState.update { it.copy(statusBannerMessage = message) }
-                appendLog("ERROR", message)
+            }
+
+            EditorBridgeSecurityValidator.ACTION_CONTENT_CHANGED -> {
+                val content = json.optString("content")
+                onEditorContentEdited(content)
+            }
+
+            EditorBridgeSecurityValidator.ACTION_SAVE_REQUEST -> {
+                val content = json.optString("content")
+                onEditorContentEdited(content)
+                saveCurrentFileNow()
+            }
+
+            EditorBridgeSecurityValidator.ACTION_VIEWPORT_CHANGED -> {
+                val line = json.optInt("cursorLine", 1)
+                val col = json.optInt("cursorColumn", 1)
+                _uiState.update {
+                    it.copy(cursorLine = line, cursorColumn = col)
+                }
+            }
+
+            EditorBridgeSecurityValidator.ACTION_EDITOR_ERROR -> {
+                val msg = json.optString("errorMessage", "편집기 내부 오류")
+                appendConsoleLog(ConsoleLogLevel.ERROR, msg)
             }
         }
     }
 
-    fun togglePreviewPanel() {
+    // --- 미리보기 & 콘솔 (MiniHub 스타일 실행 흐름) ---
+
+    fun runPreview() {
+        saveCurrentFileNow()
+        clearConsoleLogs()
         _uiState.update {
-            val next = !it.isPreviewVisible
             it.copy(
-                isPreviewVisible = next,
-                smartphoneSection = if (next) SmartphoneFocusSection.PREVIEW else SmartphoneFocusSection.EDITOR
+                mobileTab = MobileWorkspaceTab.PREVIEW,
+                previewRefreshNonce = it.previewRefreshNonce + 1
             )
         }
     }
 
-    fun setPreviewPreset(preset: PreviewViewportPreset) {
-        _uiState.update { it.copy(previewPreset = preset) }
-    }
-
-    fun refreshPreview() {
-        _uiState.update { it.copy(previewRefreshNonce = it.previewRefreshNonce + 1) }
-    }
-
-    fun cycleLayoutMode() {
+    fun refreshPreviewOnly() {
+        saveCurrentFileNow()
+        clearConsoleLogs()
         _uiState.update {
-            val next = when (it.layoutMode) {
-                WorkspaceLayoutMode.AUTO -> WorkspaceLayoutMode.SMARTPHONE_FOCUS
-                WorkspaceLayoutMode.SMARTPHONE_FOCUS -> WorkspaceLayoutMode.TABLET_SPLIT
-                WorkspaceLayoutMode.TABLET_SPLIT -> WorkspaceLayoutMode.AUTO
+            it.copy(previewRefreshNonce = it.previewRefreshNonce + 1)
+        }
+    }
+
+    fun setMobileTab(tab: MobileWorkspaceTab) {
+        if (tab == MobileWorkspaceTab.PREVIEW) {
+            saveCurrentFileNow()
+            _uiState.update {
+                it.copy(
+                    mobileTab = tab,
+                    previewRefreshNonce = it.previewRefreshNonce + 1
+                )
             }
-            it.copy(layoutMode = next, statusBannerMessage = "레이아웃 모드: $next")
+        } else {
+            _uiState.update { it.copy(mobileTab = tab) }
         }
     }
 
-    fun setSmartphoneSection(section: SmartphoneFocusSection) {
-        _uiState.update {
-            it.copy(
-                smartphoneSection = section,
-                isPreviewVisible = section == SmartphoneFocusSection.PREVIEW
+    fun toggleMobilePreviewFrame() {
+        _uiState.update { state ->
+            val nextMobileFrame = !state.isMobilePreviewFrame
+            state.copy(
+                isMobilePreviewFrame = nextMobileFrame,
+                previewPreset = if (nextMobileFrame) {
+                    PreviewViewportPreset.MOBILE_PORTRAIT
+                } else {
+                    PreviewViewportPreset.DESKTOP_WIDE
+                }
             )
         }
-    }
-
-    fun setExplorerDrawerOpen(open: Boolean) {
-        _uiState.update { it.copy(isExplorerDrawerOpen = open) }
     }
 
     fun toggleConsoleExpanded() {
         _uiState.update { it.copy(isConsoleExpanded = !it.isConsoleExpanded) }
     }
 
+    fun appendConsoleLog(level: ConsoleLogLevel, message: String, lineNumber: Int? = null) {
+        val timeText = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        val hint = if (level == ConsoleLogLevel.RUNTIME || level == ConsoleLogLevel.ERROR) {
+            explainRuntimeError(message)
+        } else {
+            null
+        }
+
+        _uiState.update { state ->
+            val updated = (state.consoleLogs + ConsoleLogItem(
+                id = consoleIdSeed++,
+                timestamp = timeText,
+                level = level,
+                message = message,
+                lineNumber = lineNumber,
+                hint = hint
+            )).takeLast(200)
+            state.copy(consoleLogs = updated)
+        }
+    }
+
     fun clearConsoleLogs() {
         _uiState.update { it.copy(consoleLogs = emptyList()) }
     }
 
-    fun onPreviewJsError(message: String) {
-        appendLog("ERROR", "[Preview JS] $message")
+    private fun explainRuntimeError(message: String): String {
+        return when {
+            message.contains("is not defined") ->
+                "정의되지 않은 식별자입니다. 변수 선언, 철자 및 스크립트 로드 순서를 확인하세요."
+            message.contains("Cannot read properties") || message.contains("Cannot read property") ->
+                "값이 null 또는 undefined입니다. DOM 선택자와 요소 생성 시점을 확인하세요."
+            message.contains("is not a function") ->
+                "함수가 아닌 값을 호출했습니다. 함수 이름과 대입된 타입을 확인하세요."
+            message.contains("Unexpected token") || message.contains("SyntaxError") ->
+                "구문 오류입니다. 괄호, 따옴표, 쉼표가 올바르게 닫혔는지 확인하세요."
+            else ->
+                "오류 메시지와 해당 코드 줄을 확인하세요. 외부 서버 API 호출은 정적 미리보기에서 제한될 수 있습니다."
+        }
+    }
+
+    // --- AI 변경 제안 & 승인 워크플로우 ---
+
+    fun requestAiProposal(prompt: String, providerId: String = "gemini") {
+        val project = _uiState.value.activeProject ?: return
+        val filePath = _uiState.value.activeFilePath ?: return
+        val currentContent = _uiState.value.activeFileContent
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            runCatching {
+                val filtered = container.aiPrivacyFilter.prepareContext(
+                    project = project,
+                    files = mapOf(filePath to currentContent)
+                )
+                val response = container.aiProposalOrchestrator.generateProposal(
+                    request = AiGenerationRequest(
+                        projectId = project.id,
+                        providerId = providerId,
+                        category = AiTaskCategory.CODE_EDIT,
+                        userPrompt = prompt,
+                        contextFiles = filtered.sanitizedFiles
+                    )
+                ).getOrThrow()
+
+                PendingAiProposalUiState(
+                    proposal = response,
+                    containsSensitiveWarning = filtered.detectedSensitiveFindings.isNotEmpty(),
+                    estimatedTokens = filtered.estimatedTokenCount
+                )
+            }.onSuccess { pending ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        activeModal = ActiveModalDialog.NONE,
+                        pendingAiProposal = pending
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusy = false) }
+                notifyBanner("AI 제안 생성 실패: ${err.message}")
+            }
+        }
+    }
+
+    fun approvePendingAiProposal() {
+        val project = _uiState.value.activeProject ?: return
+        val rootPath = (project.storageLocation as? StorageLocation.InternalStorage)?.rootAbsolutePath ?: return
+        val pending = _uiState.value.pendingAiProposal ?: return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true) }
+            val result = container.aiProposalOrchestrator.approveAndApplyProposal(
+                proposal = pending.proposal,
+                projectRootDir = File(rootPath),
+                approverNote = "사용자 Diff 검토 후 승인"
+            )
+            result.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        pendingAiProposal = null
+                    )
+                }
+                refreshProjectEntries(project.id, File(rootPath))
+                _uiState.value.activeFilePath?.let { selectFile(it) }
+                notifyBanner("스냅샷 생성 후 AI 변경 제안이 안전하게 적용되었습니다.")
+            }.onFailure { err ->
+                _uiState.update { it.copy(isBusy = false) }
+                notifyBanner("AI 변경 적용 차단: ${err.message}")
+            }
+        }
+    }
+
+    fun rejectPendingAiProposal() {
+        _uiState.update { it.copy(pendingAiProposal = null) }
+        notifyBanner("AI 변경 제안을 거부했습니다. 원본 파일은 변경되지 않았습니다.")
+    }
+
+    // --- GitHub & 원격 빌드 ---
+
+    fun saveGitHubToken(token: String) {
+        viewModelScope.launch {
+            runCatching {
+                container.gitHubAuthManager.savePersonalAccessToken(token.trim())
+            }.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        hasGitHubToken = true,
+                        operationStatusLog = "GitHub PAT가 Android Keystore에 암호화 저장되었습니다."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(operationStatusLog = "토큰 저장 실패: ${err.message}")
+                }
+            }
+        }
+    }
+
+    fun pushCurrentOrProjectToGitHub(
+        owner: String,
+        repo: String,
+        branch: String,
+        commitMessage: String,
+        pushAllProjectFiles: Boolean
+    ) {
+        val project = _uiState.value.activeProject ?: return
+        val rootPath = (project.storageLocation as? StorageLocation.InternalStorage)?.rootAbsolutePath ?: return
+
+        viewModelScope.launch {
+            saveCurrentFileNow()
+            _uiState.update { it.copy(isBusy = true, operationStatusLog = "GitHub Push 준비 중…") }
+            runCatching {
+                val token = container.gitHubAuthManager.loadPersonalAccessToken()
+                    ?: error("저장된 GitHub Personal Access Token이 없습니다.")
+
+                val rootDir = File(rootPath)
+                val changes = if (pushAllProjectFiles) {
+                    _uiState.value.fileEntries
+                        .filter { !it.isDirectory && isTextEditable(it.relativePath) }
+                        .map { entry ->
+                            GitPushFileChange(
+                                relativePath = entry.relativePath,
+                                content = File(rootDir, entry.relativePath).readText()
+                            )
+                        }
+                } else {
+                    val activePath = _uiState.value.activeFilePath ?: error("열린 파일이 없습니다.")
+                    listOf(
+                        GitPushFileChange(
+                            relativePath = activePath,
+                            content = _uiState.value.activeFileContent
+                        )
+                    )
+                }
+
+                container.gitSyncOrchestrator.pushFilesWithConfirmation(
+                    projectId = project.id,
+                    owner = owner.trim(),
+                    repo = repo.trim(),
+                    branch = branch.trim().ifBlank { "main" },
+                    commitMessage = commitMessage.ifBlank { "Update from Akashic Re Cords" },
+                    changes = changes,
+                    accessToken = token,
+                    userApproved = true
+                ).getOrThrow()
+            }.onSuccess { history ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        operationStatusLog = "GitHub Push 완료 (${history.commitSha?.take(7) ?: "OK"}) · ${history.summary}"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        operationStatusLog = "GitHub Push 실패: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun triggerRemoteAndroidBuild(
+        owner: String,
+        repo: String,
+        branch: String,
+        artifactType: ArtifactType
+    ) {
+        val project = _uiState.value.activeProject ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, operationStatusLog = "GitHub Actions 원격 빌드 요청 중…") }
+            runCatching {
+                val token = container.gitHubAuthManager.loadPersonalAccessToken()
+                    ?: error("GitHub 토큰이 등록되어 있지 않습니다.")
+
+                val runInfo = container.actionsBuildClient.dispatchWorkflow(
+                    request = WorkflowDispatchRequest(
+                        owner = owner.trim(),
+                        repo = repo.trim(),
+                        workflowFileName = "android-build.yml",
+                        branch = branch.trim().ifBlank { "main" },
+                        requestedArtifactType = artifactType
+                    ),
+                    accessToken = token
+                ).getOrThrow()
+
+                BuildRecord(
+                    id = "build_${System.currentTimeMillis()}",
+                    projectId = project.id,
+                    workflowName = "android-build.yml",
+                    branch = branch.trim().ifBlank { "main" },
+                    commitSha = runInfo.headSha,
+                    remoteRunId = runInfo.runId,
+                    status = com.akashic.records.core.model.BuildStatus.QUEUED,
+                    currentStep = runInfo.currentStep ?: "QUEUED",
+                    startedAtEpochMillis = System.currentTimeMillis()
+                )
+            }.onSuccess { record ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        latestBuild = record,
+                        operationStatusLog = "원격 빌드 대기열 등록 완료 (Run #${record.remoteRunId ?: "-"})"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        operationStatusLog = "원격 빌드 요청 실패: ${err.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    // --- UI 컨트롤 & 모달 제어 ---
+
+    fun setDarkTheme(dark: Boolean) {
+        _uiState.update { state ->
+            state.copy(
+                isDarkTheme = dark,
+                bridgeSequence = state.bridgeSequence + 1,
+                pendingBridgeDispatch = EditorBridgeMessage.SetTheme(isDark = dark)
+            )
+        }
+    }
+
+    fun toggleSidebar() {
+        _uiState.update { it.copy(isSidebarOpen = !it.isSidebarOpen) }
+    }
+
+    fun closeSidebar() {
+        _uiState.update { it.copy(isSidebarOpen = false) }
+    }
+
+    fun openModal(modal: ActiveModalDialog, parentFolder: String = "") {
+        _uiState.update {
+            it.copy(
+                activeModal = modal,
+                newNodeParentFolder = parentFolder
+            )
+        }
+    }
+
+    fun closeModal() {
+        _uiState.update {
+            it.copy(
+                activeModal = ActiveModalDialog.NONE,
+                newNodeParentFolder = ""
+            )
+        }
     }
 
     fun dismissBanner() {
         _uiState.update { it.copy(statusBannerMessage = null) }
     }
 
-    private fun languageForPath(relativePath: String): String {
-        return when (relativePath.substringAfterLast('.', "").lowercase()) {
-            "kt", "kts" -> "kotlin"
-            "java" -> "java"
-            "js", "mjs", "cjs" -> "javascript"
-            "ts", "tsx" -> "typescript"
-            "jsx" -> "javascript"
-            "html", "htm" -> "html"
-            "css", "scss", "less" -> "css"
-            "json" -> "json"
-            "xml" -> "xml"
-            "md", "markdown" -> "markdown"
-            "py" -> "python"
-            "sh", "bash" -> "shell"
-            "yml", "yaml" -> "yaml"
-            "sql" -> "sql"
-            "gradle" -> "groovy"
-            else -> "plaintext"
+    private fun notifyBanner(message: String) {
+        _uiState.update { it.copy(statusBannerMessage = message) }
+    }
+
+    private fun isTextEditable(path: String): Boolean {
+        val ext = path.substringAfterLast('.', "").lowercase()
+        return ext !in setOf("png", "jpg", "jpeg", "gif", "webp", "ico", "jar", "apk", "aab", "zip", "keystore", "jks", "p12")
+    }
+
+    private fun detectLanguage(path: String): String {
+        return when (path.substringAfterLast('.', "").lowercase()) {
+            "html", "htm" -> "HTML"
+            "css" -> "CSS"
+            "js", "mjs", "cjs" -> "JAVASCRIPT"
+            "ts", "tsx" -> "TYPESCRIPT"
+            "json" -> "JSON"
+            "kt", "kts" -> "KOTLIN"
+            "java" -> "JAVA"
+            "xml" -> "XML"
+            "md" -> "MARKDOWN"
+            "py" -> "PYTHON"
+            else -> path.substringAfterLast('.', "TEXT").uppercase()
         }
     }
 
-    private fun appendLog(level: String, message: String) {
-        _uiState.update {
-            it.copy(consoleLogs = (it.consoleLogs + "[$level] $message").takeLast(200))
+    private fun defaultTemplateForExtension(path: String): String {
+        return when (path.substringAfterLast('.', "").lowercase()) {
+            "html", "htm" -> "<!DOCTYPE html>\n<html lang=\"ko\">\n<head>\n  <meta charset=\"UTF-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n  <title>Document</title>\n</head>\n<body>\n  \n</body>\n</html>\n"
+            "css" -> "/* Styles */\n"
+            "js", "mjs" -> "// JavaScript\n"
+            "json" -> "{\n  \n}\n"
+            "kt" -> "package com.example.app\n\n"
+            else -> ""
         }
     }
 
