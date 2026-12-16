@@ -77,7 +77,7 @@ data class IdeWorkspaceUiState(
     val consoleLogs: List<String> = emptyList(),
     val isConsoleExpanded: Boolean = true,
     val isPreviewVisible: Boolean = false,
-    val previewPreset: PreviewViewportPreset = PreviewViewportPreset.MOBILE_PORTRAIT,
+    val previewPreset: PreviewViewportPreset = PreviewViewportPreset.PHONE_LARGE,
     val previewRefreshNonce: Int = 0,
     val layoutMode: WorkspaceLayoutMode = WorkspaceLayoutMode.AUTO,
     val smartphoneSection: SmartphoneFocusSection = SmartphoneFocusSection.EDITOR,
