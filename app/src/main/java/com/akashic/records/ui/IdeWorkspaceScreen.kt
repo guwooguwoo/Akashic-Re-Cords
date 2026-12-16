@@ -184,6 +184,7 @@ private fun IdeWorkspaceEditorScreen(
             if (state.isExplorerDrawerOpen) drawerState.open() else drawerState.close()
         }
 
+        @OptIn(ExperimentalMaterial3Api::class)
         val mainScaffold: @Composable () -> Unit = {
             Scaffold(
                 topBar = {
