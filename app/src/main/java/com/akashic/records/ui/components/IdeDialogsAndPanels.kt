@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -58,7 +57,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -1028,4 +1026,17 @@ fun WorkspaceSettingsModal(
             }
         }
     )
+}
+
+@Composable
+private fun extColor(fileName: String): Color {
+    val colors = AkashicTheme.colors
+    return when (fileName.substringAfterLast('.', "").lowercase()) {
+        "html", "htm" -> colors.syntaxHtml
+        "css", "scss" -> colors.syntaxCss
+        "js", "jsx", "ts", "tsx" -> colors.syntaxJs
+        "json" -> colors.syntaxJson
+        "kt", "kts", "java" -> colors.syntaxKt
+        else -> colors.editorMuted
+    }
 }
