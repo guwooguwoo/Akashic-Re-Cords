@@ -99,6 +99,24 @@ fun IdeWorkspaceScreen(
     viewModel: IdeWorkspaceViewModel
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    if (state.activeProject == null) {
+        ProjectListScreen(
+            projects = state.projects,
+            isProjectsLoaded = state.isProjectsLoaded,
+            isBusy = state.isBusy,
+            onSelectProject = viewModel::selectProject,
+            onCreateProject = viewModel::createProject
+        )
+    } else {
+        IdeWorkspaceEditorScreen(viewModel = viewModel)
+    }
+}
+
+@Composable
+private fun IdeWorkspaceEditorScreen(
+    viewModel: IdeWorkspaceViewModel
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
     var showNewProjectDialog by remember { mutableStateOf(false) }
