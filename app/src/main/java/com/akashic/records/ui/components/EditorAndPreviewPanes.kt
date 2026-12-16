@@ -1,3 +1,4 @@
+
 package com.akashic.records.ui.components
 
 import android.annotation.SuppressLint
@@ -19,7 +20,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -724,14 +724,13 @@ fun MiniHubPreviewAndConsolePane(
 
                         webChromeClient = object : WebChromeClient() {
                             override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                                consoleMessage?.let {
-                                    val lvl = when (it.messageLevel()) {
-                                        ConsoleMessage.MessageLevel.ERROR -> "error"
-                                        ConsoleMessage.MessageLevel.WARNING -> "warn"
-                                        else -> "info"
-                                    }
-                                    onConsoleCaptured(lvl, it.message(), it.lineNumber())
+                                val cm = consoleMessage ?: return true
+                                val lvl = when (cm.messageLevel()) {
+                                    ConsoleMessage.MessageLevel.ERROR -> "error"
+                                    ConsoleMessage.MessageLevel.WARNING -> "warn"
+                                    else -> "info"
                                 }
+                                onConsoleCaptured(lvl, cm.message() ?: "", cm.lineNumber())
                                 return true
                             }
                         }
