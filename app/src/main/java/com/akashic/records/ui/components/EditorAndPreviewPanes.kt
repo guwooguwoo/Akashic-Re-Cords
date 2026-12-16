@@ -52,10 +52,10 @@ import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -68,6 +68,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -84,52 +85,18 @@ import androidx.webkit.WebViewFeature
 import com.akashic.records.core.model.Diagnostic
 import com.akashic.records.core.model.DiagnosticSeverity
 import com.akashic.records.core.model.Project
-import com.akashic.records.core.model.ProjectType
 import com.akashic.records.core.model.StorageLocation
 import com.akashic.records.editor.bridge.EditorBridgeMessage
 import com.akashic.records.editor.bridge.EditorBridgeSecurityValidator
-import com.akashic.records.ui.ConsoleLogItem
-import com.akashic.records.ui.ConsoleLogLevel
+import com.akashic.records.ui.ConsoleLogEntry
 import com.akashic.records.ui.theme.AkashicTheme
 import java.io.File
-import java.io.FileInputStream
-import java.net.URLConnection
-
-private data class SymbolKeySpec(
-    val label: String,
-    val snippet: String,
-    val cursorOffset: Int
-)
-
-private val MiniHubSymbolKeys = listOf(
-    SymbolKeySpec("⇥", "  ", 0),
-    SymbolKeySpec("<>", "<>", -1),
-    SymbolKeySpec("/", "/", 0),
-    SymbolKeySpec("{}", "{}", -1),
-    SymbolKeySpec("()", "()", -1),
-    SymbolKeySpec("[]", "[]", -1),
-    SymbolKeySpec("\"\"", "\"\"", -1),
-    SymbolKeySpec("''", "''", -1),
-    SymbolKeySpec("=", "=", 0),
-    SymbolKeySpec(";", ";", 0),
-    SymbolKeySpec(":", ":", 0),
-    SymbolKeySpec("#", "#", 0),
-    SymbolKeySpec(".", ".", 0),
-    SymbolKeySpec("=>", " => ", 0)
-)
 
 /**
- * MiniHub 스타일 에디터 패널:
- * 1) 상단 에디터 바 (오류 배지 / 코드 찾기 / 전체 복사 / 비우기)
- * 2) 다중 파일 탭 바 (상단 액센트 바 + 미저장 점)
- * 3) 인라인 찾기 바
- * 4) 경로 및 저장 상태 바
- * 5) 격리된 CodeMirror 호환 WebView 편집기
- * 6) 오류 원인 내비게이션 바
- * 7) 빠른 기호 툴바
- * 8) 에디터 상태바 (언어 · 줄/칸 · UTF-8 · Spaces: 2 · 글자 수)
+ * MiniHub 스타일 코드 편집기 영역:
+ * 상단 파일 탭바 -> 접이식 검색바 -> 격리된 CodeMirror 6 WebView -> 커서/진단 바 -> 모바일 심볼 툴바
  */
-@SuppressLint("SetJavaScriptEnabled", "RequiresFeature")
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun MiniHubEditorPane(
     activeProject: Project?,
@@ -155,82 +122,19 @@ fun MiniHubEditorPane(
     onClearEditor: () -> Unit,
     onInsertSymbol: (String, Int) -> Unit,
     onJumpError: (Int) -> Unit,
-    onBridgeMessageReceived: (rawPayload: String, sourceOrigin: String, isMainFrame: Boolean) -> Unit,
+    onBridgeMessageReceived: (String, String, Boolean) -> Unit,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = AkashicTheme.colors
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+
+    var replyProxy by remember { mutableStateOf<JavaScriptReplyProxy?>(null) }
+    var isEditorReady by remember { mutableStateOf(false) }
+
     val errorDiagnostics = remember(diagnostics) {
         diagnostics.filter { it.severity == DiagnosticSeverity.ERROR }
-    }
-
-    var replyProxyHolder by remember { mutableStateOf<JavaScriptReplyProxy?>(null) }
-
-    val assetLoader = remember(context) {
-        WebViewAssetLoader.Builder()
-            .setDomain(EditorBridgeSecurityValidator.TRUSTED_HOST)
-            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
-            .build()
-    }
-
-    val webView = remember(context) {
-        WebView(context).apply {
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = false
-            settings.allowFileAccess = false
-            settings.allowContentAccess = false
-            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-
-            webViewClient = object : WebViewClient() {
-                override fun shouldInterceptRequest(
-                    view: WebView?,
-                    request: WebResourceRequest
-                ): WebResourceResponse? {
-                    return assetLoader.shouldInterceptRequest(request.url)
-                }
-            }
-
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-                WebViewCompat.addWebMessageListener(
-                    this,
-                    EditorBridgeSecurityValidator.BRIDGE_OBJECT_NAME,
-                    setOf(EditorBridgeSecurityValidator.TRUSTED_ORIGIN)
-                ) { _, message, sourceOrigin, isMainFrame, replyProxy ->
-                    replyProxyHolder = replyProxy
-                    val raw = message.data ?: return@addWebMessageListener
-                    onBridgeMessageReceived(raw, sourceOrigin.toString(), isMainFrame)
-                }
-            }
-
-            loadUrl("https://${EditorBridgeSecurityValidator.TRUSTED_HOST}/assets/editor/index.html")
-        }
-    }
-
-    LaunchedEffect(bridgeSequence, pendingBridgeDispatch) {
-        val msg = pendingBridgeDispatch ?: return@LaunchedEffect
-        val jsonPayload = msg.toJsonString()
-        val proxy = replyProxyHolder
-        if (proxy != null && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            proxy.postMessage(jsonPayload)
-        } else {
-            val escaped = jsonPayload
-                .replace("\\", "\\\\")
-                .replace("'", "\\'")
-                .replace("\n", "\\n")
-            webView.evaluateJavascript(
-                "if(window.AkashicEditorBridge&&window.AkashicEditorBridge.onmessage){window.AkashicEditorBridge.onmessage({data:'$escaped'});}",
-                null
-            )
-        }
-    }
-
-    DisposableEffect(webView) {
-        onDispose {
-            webView.stopLoading()
-            webView.destroy()
-        }
     }
 
     Column(
@@ -238,393 +142,392 @@ fun MiniHubEditorPane(
             .fillMaxSize()
             .background(colors.editorBg)
     ) {
-        // 1. 에디터 상단 패널 헤더
+        // 1. MiniHub 상단 파일 탭 바 (.editor-tabs-bar)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(40.dp)
-                .background(colors.editorHeader)
-                .padding(horizontal = 12.dp),
+                .height(34.dp)
+                .background(colors.editorSidebar)
+                .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                imageVector = Icons.Outlined.Code,
-                contentDescription = null,
-                tint = colors.editorMuted,
-                modifier = Modifier.size(15.dp)
-            )
-            Spacer(Modifier.width(7.dp))
-            Text(
-                text = "에디터",
-                color = colors.editorText,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
-            )
-            Spacer(Modifier.weight(1f))
-
-            if (errorDiagnostics.isNotEmpty()) {
-                Surface(
-                    color = colors.red.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(4.dp)
-                ) {
-                    Text(
-                        text = "${errorDiagnostics.size} errors",
-                        color = colors.red,
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-                Spacer(Modifier.width(6.dp))
-            }
-
-            IconButton(
-                onClick = onToggleFindBar,
-                modifier = Modifier.size(28.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Search,
-                    contentDescription = "코드 찾기",
-                    tint = if (isFindBarOpen) colors.editorAccent else colors.editorMuted,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-            IconButton(
-                onClick = {
-                    clipboard.setText(AnnotatedString(activeFileContent))
-                    onNotify("전체 코드를 클립보드에 복사했습니다.")
-                },
-                modifier = Modifier.size(28.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.ContentCopy,
-                    contentDescription = "전체 복사",
-                    tint = colors.editorMuted,
-                    modifier = Modifier.size(15.dp)
-                )
-            }
-            IconButton(
-                onClick = onClearEditor,
-                enabled = activeFilePath != null,
-                modifier = Modifier.size(28.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.DeleteOutline,
-                    contentDescription = "현재 코드 비우기",
-                    tint = colors.editorMuted,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-        }
-        HorizontalDivider(color = colors.editorBorder, thickness = 1.dp)
-
-        // 2. 다중 파일 탭 바
-        if (openTabs.isNotEmpty()) {
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(38.dp)
-                    .background(colors.editorSidebar)
+                    .weight(1f)
                     .horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                openTabs.forEach { tabPath ->
-                    val isActive = tabPath == activeFilePath
-                    val isDirty = dirtyTabs.contains(tabPath)
-                    val fileName = tabPath.substringAfterLast('/')
+                openTabs.forEach { path ->
+                    val isSelected = path == activeFilePath
+                    val isDirty = path in dirtyTabs
+                    val fileName = path.substringAfterLast('/')
 
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .background(if (isActive) colors.editorBg else colors.editorSidebar)
-                            .clickable { onSelectTab(tabPath) }
+                    Surface(
+                        onClick = { onSelectTab(path) },
+                        color = if (isSelected) colors.editorBg else Color.Transparent,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSelected) colors.editorBorder else Color.Transparent
+                        ),
+                        shape = RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp)
                     ) {
-                        if (isActive) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopCenter)
-                                    .fillMaxWidth()
-                                    .height(2.dp)
-                                    .background(colors.editorAccent)
-                            )
-                        }
                         Row(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .padding(start = 12.dp, end = 6.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            FileExtensionBadge(path = tabPath)
+                            Icon(
+                                imageVector = Icons.Outlined.Description,
+                                contentDescription = null,
+                                tint = fileExtAccentColor(fileName),
+                                modifier = Modifier.size(12.dp)
+                            )
                             Text(
                                 text = fileName,
-                                color = if (isActive) colors.editorText else colors.editorMuted,
+                                color = if (isSelected) colors.editorText else colors.editorMuted,
                                 fontSize = 11.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 1
                             )
                             if (isDirty) {
                                 Box(
                                     modifier = Modifier
-                                        .size(5.dp)
+                                        .size(6.dp)
                                         .clip(CircleShape)
-                                        .background(colors.editorAccent)
+                                        .background(colors.amber)
                                 )
                             }
-                            IconButton(
-                                onClick = { onCloseTab(tabPath) },
-                                modifier = Modifier.size(20.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = "탭 닫기",
-                                    tint = colors.editorMuted,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "탭 닫기",
+                                tint = colors.editorMuted,
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .clickable { onCloseTab(path) }
+                            )
                         }
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .width(1.dp)
-                                .fillMaxHeight()
-                                .background(colors.editorBorder)
-                        )
                     }
                 }
             }
-            HorizontalDivider(color = colors.editorBorder, thickness = 1.dp)
+
+            // 저장 상태 뱃지
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(horizontal = 6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (isSaving) colors.amber else colors.green)
+                )
+                Text(
+                    text = saveStatusText,
+                    color = colors.editorMuted,
+                    fontSize = 9.sp,
+                    maxLines = 1
+                )
+            }
+
+            // 검색 / 복사 / 전체 지우기 액션
+            IconButton(onClick = onToggleFindBar, modifier = Modifier.size(26.dp)) {
+                Icon(
+                    imageVector = Icons.Outlined.Search,
+                    contentDescription = "코드 검색",
+                    tint = if (isFindBarOpen) colors.editorAccent else colors.editorMuted,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+            IconButton(
+                onClick = {
+                    clipboard.setText(AnnotatedString(activeFileContent))
+                    onNotify("코드를 클립보드에 복사했습니다.")
+                },
+                modifier = Modifier.size(26.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.ContentCopy,
+                    contentDescription = "전체 복사",
+                    tint = colors.editorMuted,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+            IconButton(onClick = onClearEditor, modifier = Modifier.size(26.dp)) {
+                Icon(
+                    imageVector = Icons.Outlined.DeleteOutline,
+                    contentDescription = "내용 비우기",
+                    tint = colors.editorMuted,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
         }
 
-        // 3. 인라인 코드 찾기 바
+        HorizontalDivider(color = colors.editorBorder, thickness = 1.dp)
+
+        // 2. 접이식 코드 검색 바 (.editor-find-bar)
         if (isFindBarOpen) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.panel)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .background(colors.editorHeader)
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                TextField(
+                OutlinedTextField(
                     value = findQuery,
                     onValueChange = onUpdateFindQuery,
-                    placeholder = { Text("코드에서 찾기…", fontSize = 12.sp, color = colors.editorMuted) },
+                    placeholder = { Text("코드 내 텍스트 검색…", fontSize = 11.sp, color = colors.editorMuted) },
                     singleLine = true,
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = colors.editorBg,
-                        unfocusedContainerColor = colors.editorBg,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colors.editorAccent,
+                        unfocusedBorderColor = colors.editorBorder,
                         focusedTextColor = colors.editorText,
-                        unfocusedTextColor = colors.editorText,
-                        focusedIndicatorColor = colors.editorAccent,
-                        unfocusedIndicatorColor = colors.editorBorder
+                        unfocusedTextColor = colors.editorText
                     ),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
                 )
                 Surface(
                     onClick = onFindNext,
-                    color = colors.editorBg,
-                    border = BorderStroke(1.dp, colors.editorBorder),
+                    color = colors.editorAccent.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, colors.editorAccent.copy(alpha = 0.4f)),
                     shape = RoundedCornerShape(6.dp)
                 ) {
                     Text(
-                        text = "다음",
-                        color = colors.editorText,
+                        text = "다음 찾기",
+                        color = colors.editorAccent,
                         fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                     )
                 }
                 IconButton(onClick = onToggleFindBar, modifier = Modifier.size(28.dp)) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
-                        contentDescription = "찾기 닫기",
+                        contentDescription = "검색 닫기",
                         tint = colors.editorMuted,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                 }
             }
             HorizontalDivider(color = colors.editorBorder, thickness = 1.dp)
         }
 
-        // 4. 현재 파일 경로 및 저장 상태 바
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(30.dp)
-                .background(colors.editorBg)
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Description,
-                contentDescription = null,
-                tint = colors.editorMuted,
-                modifier = Modifier.size(12.dp)
-            )
-            Text(
-                text = activeFilePath ?: (activeProject?.name ?: "열린 파일 없음"),
-                color = colors.editorMuted,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = saveStatusText,
-                color = colors.editorMuted,
-                fontSize = 9.sp
-            )
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(if (isSaving) colors.amber else colors.green)
-            )
+        // 3. 오프라인 CodeMirror 6 격리 WebView (.cm-scroller)
+        val assetLoader = remember(context) {
+            WebViewAssetLoader.Builder()
+                .setDomain(EditorBridgeSecurityValidator.VIRTUAL_HOST)
+                .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
+                .build()
         }
 
-        // 5. 코드 에디터 본문 영역
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-        ) {
-            AndroidView(
-                factory = { webView },
-                modifier = Modifier.fillMaxSize()
-            )
-        }
+        val webView = remember(context) {
+            WebView(context).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = false
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                @Suppress("DEPRECATION")
+                settings.allowFileAccessFromFileURLs = false
+                @Suppress("DEPRECATION")
+                settings.allowUniversalAccessFromFileURLs = false
 
-        // 6. 오류 원인 내비게이션 바 (MiniHub #errorCauseBar)
-        if (errorDiagnostics.isNotEmpty()) {
-            val currentErr = errorDiagnostics[selectedDiagnosticIndex.coerceIn(0, errorDiagnostics.lastIndex)]
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.red.copy(alpha = 0.08f))
-                    .border(BorderStroke(1.dp, colors.red.copy(alpha = 0.2f)))
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = "L${currentErr.line}",
-                    color = colors.red,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = currentErr.message,
-                    color = colors.red,
-                    fontSize = 10.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(onClick = { onJumpError(-1) }, modifier = Modifier.size(24.dp)) {
-                    Icon(
-                        imageVector = Icons.Outlined.KeyboardArrowUp,
-                        contentDescription = "이전 오류",
-                        tint = colors.red,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-                IconButton(onClick = { onJumpError(1) }, modifier = Modifier.size(24.dp)) {
-                    Icon(
-                        imageVector = Icons.Outlined.KeyboardArrowDown,
-                        contentDescription = "다음 오류",
-                        tint = colors.red,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            }
-        }
+                webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(
+                        view: WebView,
+                        request: WebResourceRequest
+                    ): WebResourceResponse? {
+                        return assetLoader.shouldInterceptRequest(request.url)
+                    }
 
-        // 7. 빠른 기호 입력 툴바 (MiniHub #symbolToolbar)
-        HorizontalDivider(color = colors.editorBorder, thickness = 1.dp)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.editorHeader)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            MiniHubSymbolKeys.forEach { key ->
-                Surface(
-                    onClick = { onInsertSymbol(key.snippet, key.cursorOffset) },
-                    color = colors.editorBg,
-                    border = BorderStroke(1.dp, colors.editorBorder),
-                    shape = RoundedCornerShape(6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .height(30.dp)
-                            .padding(horizontal = 9.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = key.label,
-                            color = colors.editorText,
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace
-                        )
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView,
+                        request: WebResourceRequest
+                    ): Boolean {
+                        return request.url.host != EditorBridgeSecurityValidator.VIRTUAL_HOST
                     }
                 }
             }
         }
 
-        // 8. 에디터 하단 상태바 (MiniHub .editor-status)
+        DisposableEffect(webView) {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                WebViewCompat.addWebMessageListener(
+                    webView,
+                    EditorBridgeSecurityValidator.BRIDGE_JS_OBJECT_NAME,
+                    setOf(EditorBridgeSecurityValidator.DEFAULT_ALLOWED_ORIGIN)
+                ) { _, message, sourceOrigin, isMainFrame, proxy ->
+                    replyProxy = proxy
+                    val data = message.data ?: return@addWebMessageListener
+                    if (data.contains("\"EDITOR_READY\"")) {
+                        isEditorReady = true
+                    }
+                    onBridgeMessageReceived(data, sourceOrigin.toString(), isMainFrame)
+                }
+            }
+            webView.loadUrl(EditorBridgeSecurityValidator.EDITOR_ENTRY_URL)
+
+            onDispose {
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                    WebViewCompat.removeWebMessageListener(
+                        webView,
+                        EditorBridgeSecurityValidator.BRIDGE_JS_OBJECT_NAME
+                    )
+                }
+                webView.stopLoading()
+                webView.destroy()
+            }
+        }
+
+        LaunchedEffect(isEditorReady, bridgeSequence, pendingBridgeDispatch) {
+            val payload = pendingBridgeDispatch ?: return@LaunchedEffect
+            val proxy = replyProxy ?: return@LaunchedEffect
+            if (isEditorReady) {
+                proxy.postMessage(payload.toJsonString())
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            if (activeFilePath == null) {
+                Column(
+                    modifier = Modifier.align(Alignment.Center),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Code,
+                        contentDescription = null,
+                        tint = colors.editorMuted,
+                        modifier = Modifier.size(32.dp)
+                    )
+                    Text(
+                        text = "좌측 탐색기에서 편집할 파일을 선택하세요",
+                        color = colors.editorMuted,
+                        fontSize = 12.sp
+                    )
+                }
+            } else {
+                AndroidView(
+                    factory = { webView },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+
+        // 4. 커서 좌표 및 오류 점프 미니 바
         HorizontalDivider(color = colors.editorBorder, thickness = 1.dp)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(26.dp)
-                .background(colors.editorHeader)
-                .padding(horizontal = 12.dp),
+                .height(24.dp)
+                .background(colors.editorSidebar)
+                .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val langLabel = activeFilePath?.substringAfterLast('.', "TEXT")?.uppercase() ?: "TEXT"
-            Text(
-                text = langLabel,
-                color = colors.editorAccent,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.Bold
-            )
             Text(
                 text = "Ln $cursorLine, Col $cursorColumn",
                 color = colors.editorMuted,
-                fontSize = 9.sp
+                fontSize = 9.sp,
+                fontFamily = FontFamily.Monospace
+            )
+            Text(
+                text = activeFilePath?.substringAfterLast('.')?.uppercase() ?: "TXT",
+                color = colors.editorAccent,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace
             )
             Spacer(Modifier.weight(1f))
-            Text(
-                text = "UTF-8",
-                color = colors.editorMuted,
-                fontSize = 9.sp
+            if (errorDiagnostics.isNotEmpty()) {
+                Surface(
+                    onClick = { onJumpError(1) },
+                    color = colors.red.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(4.dp)
+                ) {
+                    Text(
+                        text = "오류 ${errorDiagnostics.size}건 (${selectedDiagnosticIndex + 1}/${errorDiagnostics.size}) ▾",
+                        color = colors.red,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                    )
+                }
+            } else {
+                Text(
+                    text = "구문 정상",
+                    color = colors.green,
+                    fontSize = 9.sp
+                )
+            }
+        }
+
+        // 5. MiniHub 모바일 코드 기호 툴바 (.mobile-symbol-bar)
+        HorizontalDivider(color = colors.editorBorder, thickness = 1.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .background(colors.editorHeader)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 6.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            val symbols = listOf(
+                "Tab" to ("  " to 0),
+                "<" to ("<>" to -1),
+                ">" to (">" to 0),
+                "/" to ("/" to 0),
+                "{" to ("{}" to -1),
+                "}" to ("}" to 0),
+                "(" to ("()" to -1),
+                ")" to (")" to 0),
+                ";" to (";" to 0),
+                "=" to ("=" to 0),
+                "\"" to ("\"\"" to -1),
+                "'" to ("''" to -1),
+                ":" to (":" to 0),
+                "#" to ("#" to 0),
+                "." to ("." to 0)
             )
-            Text(
-                text = "Spaces: 2",
-                color = colors.editorMuted,
-                fontSize = 9.sp
-            )
-            Text(
-                text = "${activeFileContent.length} 자",
-                color = colors.editorMuted,
-                fontSize = 9.sp
-            )
+            symbols.forEach { (label, pair) ->
+                Surface(
+                    onClick = { onInsertSymbol(pair.first, pair.second) },
+                    color = colors.panel,
+                    border = BorderStroke(1.dp, colors.editorBorder),
+                    shape = RoundedCornerShape(5.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .height(26.dp)
+                            .padding(horizontal = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            color = colors.editorText,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
 /**
- * MiniHub 스타일 실시간 미리보기 & 통합 콘솔 드로어 패널:
- * - 상단 미리보기 바 (LIVE 표시 / 모바일 프레임 토글 / 새로고침 / 에디터로 돌아가기)
- * - 자물쇠 주소창 바 (preview / index.html + RESPONSIVE / 390 PX 태그)
- * - 도트 격자 배경 뷰포트 + 격리된 Preview WebView (네이티브 브리지 비노출)
- * - 하단 접이식 콘솔 드로어 (타임스탬프 + 해결 힌트)
+ * MiniHub 스타일 실시간 미리보기 & 접이식 콘솔 패널
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -633,244 +536,73 @@ fun MiniHubPreviewAndConsolePane(
     activeFilePath: String?,
     isMobilePreviewFrame: Boolean,
     isConsoleExpanded: Boolean,
-    consoleLogs: List<ConsoleLogItem>,
+    consoleLogs: List<ConsoleLogEntry>,
     previewRefreshNonce: Int,
     onToggleMobileFrame: () -> Unit,
     onRefreshPreview: () -> Unit,
     onBackToEditor: () -> Unit,
     onToggleConsole: () -> Unit,
     onClearConsole: () -> Unit,
-    onConsoleCaptured: (ConsoleLogLevel, String, Int?) -> Unit,
+    onConsoleCaptured: (String, String, Int?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = AkashicTheme.colors
     val context = LocalContext.current
+    val gridLineColor = colors.editorText.copy(alpha = 0.04f)
 
-    val rootDir = remember(activeProject) {
-        (activeProject?.storageLocation as? StorageLocation.InternalStorage)
-            ?.rootAbsolutePath
-            ?.let { File(it) }
+    val projectDir = remember(activeProject) {
+        val loc = activeProject?.storageLocation as? StorageLocation.InternalStorage
+        loc?.let { File(it.rootAbsolutePath) }
     }
 
-    val entryHtmlRelPath = remember(activeProject, activeFilePath, rootDir, previewRefreshNonce) {
-        when {
-            activeFilePath != null && (activeFilePath.endsWith(".html", true) || activeFilePath.endsWith(".htm", true)) ->
-                activeFilePath
-            rootDir != null && File(rootDir, "index.html").exists() ->
-                "index.html"
-            rootDir != null ->
-                rootDir.walkTopDown().firstOrNull { it.isFile && it.extension.lowercase() in setOf("html", "htm") }
-                    ?.relativeTo(rootDir)?.path
-            else -> null
-        }
-    }
-
-    val previewWebView = remember(context) {
-        WebView(context).apply {
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.allowFileAccess = false
-            settings.allowContentAccess = false
-            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-
-            // 미리보기 console.log/warn/error 및 uncaught error 자동 수집
-            webChromeClient = object : WebChromeClient() {
-                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                    consoleMessage ?: return false
-                    val level = when (consoleMessage.messageLevel()) {
-                        ConsoleMessage.MessageLevel.ERROR -> ConsoleLogLevel.RUNTIME
-                        ConsoleMessage.MessageLevel.WARNING -> ConsoleLogLevel.WARN
-                        else -> ConsoleLogLevel.INFO
-                    }
-                    onConsoleCaptured(
-                        level,
-                        consoleMessage.message(),
-                        consoleMessage.lineNumber().takeIf { it > 0 }
-                    )
-                    return true
-                }
-            }
-        }
-    }
-
-    LaunchedEffect(rootDir, entryHtmlRelPath, previewRefreshNonce) {
-        if (rootDir == null || activeProject == null) {
-            previewWebView.loadDataWithBaseURL(
-                "https://preview.akashic.local/",
-                "<!DOCTYPE html><meta charset='UTF-8'><body style='font:13px sans-serif;padding:24px;color:#797d94;background:#14151d'>열린 프로젝트가 없습니다. 상단에서 프로젝트를 생성하거나 불러오세요.</body>",
-                "text/html",
-                "UTF-8",
-                null
-            )
-            return@LaunchedEffect
-        }
-
-        if (activeProject.type == ProjectType.ANDROID_NATIVE && entryHtmlRelPath == null) {
-            previewWebView.loadDataWithBaseURL(
-                "https://preview.akashic.local/",
-                buildAndroidNativeSummaryHtml(activeProject, rootDir),
-                "text/html",
-                "UTF-8",
-                null
-            )
-            return@LaunchedEffect
-        }
-
-        if (entryHtmlRelPath == null) {
-            previewWebView.loadDataWithBaseURL(
-                "https://preview.akashic.local/",
-                "<!DOCTYPE html><meta charset='UTF-8'><body style='font:13px sans-serif;padding:24px;color:#797d94;background:#14151d'>미리볼 HTML 파일이 없습니다. index.html 파일을 생성해 주세요.</body>",
-                "text/html",
-                "UTF-8",
-                null
-            )
-            return@LaunchedEffect
-        }
-
-        val canonicalRoot = rootDir.canonicalFile
-        previewWebView.webViewClient = object : WebViewClient() {
-            override fun shouldInterceptRequest(
-                view: WebView?,
-                request: WebResourceRequest
-            ): WebResourceResponse? {
-                val uri = request.url ?: return null
-                if (uri.host != "preview.akashic.local") return null
-                val rel = uri.path?.trimStart('/').orEmpty().ifEmpty { entryHtmlRelPath }
-                val candidate = File(canonicalRoot, rel).canonicalFile
-                if (!candidate.path.startsWith(canonicalRoot.path) || !candidate.exists() || candidate.isDirectory) {
-                    return null
-                }
-                val mime = URLConnection.guessContentTypeFromName(candidate.name) ?: "text/plain"
-                return WebResourceResponse(mime, "UTF-8", FileInputStream(candidate))
-            }
-        }
-        previewWebView.loadUrl("https://preview.akashic.local/$entryHtmlRelPath")
-    }
-
-    DisposableEffect(previewWebView) {
-        onDispose {
-            previewWebView.stopLoading()
-            previewWebView.destroy()
+    val entryHtmlFile = remember(activeProject, activeFilePath, projectDir) {
+        val root = projectDir ?: return@remember "index.html"
+        if (activeFilePath != null && activeFilePath.endsWith(".html", ignoreCase = true)) {
+            activeFilePath
+        } else if (File(root, "index.html").exists()) {
+            "index.html"
+        } else {
+            root.walkTopDown().firstOrNull { it.isFile && it.extension.equals("html", ignoreCase = true) }
+                ?.relativeTo(root)?.path?.replace('\\', '/')
+                ?: "index.html"
         }
     }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.editorSidebar)
+            .background(colors.editorBg)
     ) {
-        // 1. 미리보기 헤더 바
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(40.dp)
-                .background(colors.editorHeader)
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Monitor,
-                contentDescription = null,
-                tint = colors.editorMuted,
-                modifier = Modifier.size(15.dp)
-            )
-            Spacer(Modifier.width(7.dp))
-            Text(
-                text = "미리보기",
-                color = colors.editorText,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium
-            )
-            Spacer(Modifier.width(8.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(colors.green)
-                )
-                Text(
-                    text = "LIVE",
-                    color = colors.green,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            Spacer(Modifier.weight(1f))
-
-            IconButton(
-                onClick = onToggleMobileFrame,
-                modifier = Modifier.size(28.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.PhoneAndroid,
-                    contentDescription = "모바일 화면 프레임",
-                    tint = if (isMobilePreviewFrame) colors.editorAccent else colors.editorMuted,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-            IconButton(
-                onClick = onRefreshPreview,
-                modifier = Modifier.size(28.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Refresh,
-                    contentDescription = "새로고침",
-                    tint = colors.editorMuted,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-            IconButton(
-                onClick = onBackToEditor,
-                modifier = Modifier.size(28.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                    contentDescription = "에디터로 돌아가기",
-                    tint = colors.editorMuted,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-        }
-        HorizontalDivider(color = colors.editorBorder, thickness = 1.dp)
-
-        // 2. 주소창 툴바 (MiniHub .preview-toolbar)
+        // 1. MiniHub 상단 가상 브라우저 헤더 (.preview-header)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(38.dp)
-                .background(colors.editorHeader)
-                .padding(horizontal = 10.dp),
+                .background(colors.editorSidebar)
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            // URL 주소 바 (.preview-url-bar)
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .background(colors.editorBg, RoundedCornerShape(5.dp))
-                    .border(1.dp, colors.editorBorder, RoundedCornerShape(5.dp))
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                    .height(26.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(colors.editorBg)
+                    .border(1.dp, colors.editorBorder, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Lock,
                     contentDescription = null,
-                    tint = colors.editorMuted,
+                    tint = colors.green,
                     modifier = Modifier.size(11.dp)
                 )
                 Text(
-                    text = when {
-                        activeProject?.type == ProjectType.ANDROID_NATIVE && entryHtmlRelPath == null ->
-                            "android-preview / ${activeProject.name}"
-                        entryHtmlRelPath != null ->
-                            "preview / $entryHtmlRelPath"
-                        else ->
-                            "HTML 파일 없음"
-                    },
+                    text = "localhost:3000/$entryHtmlFile",
                     color = colors.editorMuted,
                     fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace,
@@ -879,74 +611,216 @@ fun MiniHubPreviewAndConsolePane(
                 )
             }
 
-            Surface(
-                color = colors.editorBg,
-                border = BorderStroke(1.dp, colors.editorBorder),
-                shape = RoundedCornerShape(4.dp)
-            ) {
-                Text(
-                    text = if (isMobilePreviewFrame) "390 PX" else "RESPONSIVE",
-                    color = colors.editorMuted,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+            // 데스크톱 / 모바일 390px 프레임 전환
+            IconButton(onClick = onToggleMobileFrame, modifier = Modifier.size(28.dp)) {
+                Icon(
+                    imageVector = if (isMobilePreviewFrame) Icons.Outlined.PhoneAndroid else Icons.Outlined.Monitor,
+                    contentDescription = "뷰포트 프레임 전환",
+                    tint = colors.editorAccent,
+                    modifier = Modifier.size(15.dp)
                 )
             }
+
+            // 새로고침
+            IconButton(onClick = onRefreshPreview, modifier = Modifier.size(28.dp)) {
+                Icon(
+                    imageVector = Icons.Outlined.Refresh,
+                    contentDescription = "미리보기 새로고침",
+                    tint = colors.editorMuted,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+
+            // 코드로 복귀 버튼
+            Surface(
+                onClick = onBackToEditor,
+                color = colors.panel,
+                border = BorderStroke(1.dp, colors.editorBorder),
+                shape = RoundedCornerShape(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = null,
+                        tint = colors.editorText,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        text = "코드",
+                        color = colors.editorText,
+                        fontSize = 10.sp
+                    )
+                }
+            }
         }
+
         HorizontalDivider(color = colors.editorBorder, thickness = 1.dp)
 
-        // 3. 도트 격자 배경 미리보기 뷰포트
+        // 2. 격리된 Preview WebView 영역 (브리지 미노출 + 모눈 배경)
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(12.dp),
-            contentAlignment = Alignment.Center
         ) {
-            val dotColor = colors.editorBorder
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val step = 14.dp.toPx()
-                var x = 0f
-                while (x < size.width) {
-                    var y = 0f
-                    while (y < size.height) {
-                        drawCircle(color = dotColor, radius = 1f, center = Offset(x, y))
-                        y += step
-                    }
-                    x += step
+                val step = 18.dp.toPx()
+                val dash = PathEffect.dashPathEffect(floatArrayOf(2f, step - 2f), 0f)
+                var y = 0f
+                while (y < size.height) {
+                    drawLine(
+                        color = gridLineColor,
+                        start = Offset(0f, y),
+                        end = Offset(size.width, y),
+                        strokeWidth = 1.dp.toPx(),
+                        pathEffect = dash
+                    )
+                    y += step
                 }
             }
 
-            val frameModifier = if (isMobilePreviewFrame) {
-                Modifier
-                    .width(360.dp)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(22.dp))
-                    .border(5.dp, Color(0xFF343541), RoundedCornerShape(22.dp))
-            } else {
-                Modifier
-                    .fillMaxSize()
-                    .clip(RoundedCornerShape(8.dp))
-                    .border(1.dp, colors.editorBorder, RoundedCornerShape(8.dp))
-            }
+            if (projectDir != null) {
+                val previewLoader = remember(context, projectDir) {
+                    WebViewAssetLoader.Builder()
+                        .setDomain("preview.akashic.local")
+                        .addPathHandler(
+                            "/project/",
+                            WebViewAssetLoader.InternalStoragePathHandler(context, projectDir)
+                        )
+                        .build()
+                }
 
-            Box(modifier = frameModifier.background(Color.White)) {
-                AndroidView(
-                    factory = { previewWebView },
-                    modifier = Modifier.fillMaxSize()
-                )
+                val previewWebView = remember(context, projectDir) {
+                    WebView(context).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = false
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        @Suppress("DEPRECATION")
+                        settings.allowFileAccessFromFileURLs = false
+                        @Suppress("DEPRECATION")
+                        settings.allowUniversalAccessFromFileURLs = false
+                        settings.cacheMode = WebSettings.LOAD_NO_CACHE
+
+                        // 브리지 비노출 격리 원칙 준수 + 단방향 console 캡처
+                        addJavascriptInterface(
+                            object {
+                                @JavascriptInterface
+                                fun onLog(level: String, msg: String, line: Int) {
+                                    post {
+                                        onConsoleCaptured(
+                                            level,
+                                            msg,
+                                            if (line > 0) line else null
+                                        )
+                                    }
+                                }
+                            },
+                            "__AkashicPreviewConsole"
+                        )
+
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                                consoleMessage?.let {
+                                    val lvl = when (it.messageLevel()) {
+                                        ConsoleMessage.MessageLevel.ERROR -> "error"
+                                        ConsoleMessage.MessageLevel.WARNING -> "warn"
+                                        else -> "info"
+                                    }
+                                    onConsoleCaptured(lvl, it.message(), it.lineNumber())
+                                }
+                                return true
+                            }
+                        }
+
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldInterceptRequest(
+                                view: WebView,
+                                request: WebResourceRequest
+                            ): WebResourceResponse? {
+                                return previewLoader.shouldInterceptRequest(request.url)
+                            }
+
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView,
+                                request: WebResourceRequest
+                            ): Boolean {
+                                return request.url.host != "preview.akashic.local"
+                            }
+
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                super.onPageFinished(view, url)
+                                view?.evaluateJavascript(
+                                    """
+                                    (function(){
+                                      if(window.__akashicHooked) return;
+                                      window.__akashicHooked = true;
+                                      window.addEventListener('error', function(e){
+                                        if(window.__AkashicPreviewConsole){
+                                          window.__AkashicPreviewConsole.onLog('error', e.message || 'Runtime Error', e.lineno || 0);
+                                        }
+                                      });
+                                    })();
+                                    """.trimIndent(),
+                                    null
+                                )
+                            }
+                        }
+                    }
+                }
+
+                DisposableEffect(previewWebView) {
+                    onDispose {
+                        previewWebView.stopLoading()
+                        previewWebView.destroy()
+                    }
+                }
+
+                LaunchedEffect(projectDir, entryHtmlFile, previewRefreshNonce) {
+                    val encoded = entryHtmlFile.split('/')
+                        .joinToString("/") { Uri.encode(it) }
+                    previewWebView.loadUrl("https://preview.akashic.local/project/$encoded?v=$previewRefreshNonce")
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(if (isMobilePreviewFrame) 12.dp else 0.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        color = Color.White,
+                        border = if (isMobilePreviewFrame) BorderStroke(1.dp, colors.editorBorder) else null,
+                        shape = if (isMobilePreviewFrame) RoundedCornerShape(16.dp) else RoundedCornerShape(0.dp),
+                        modifier = if (isMobilePreviewFrame) {
+                            Modifier
+                                .width(390.dp)
+                                .fillMaxHeight()
+                        } else {
+                            Modifier.fillMaxSize()
+                        }
+                    ) {
+                        AndroidView(
+                            factory = { previewWebView },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
             }
         }
 
-        // 4. 하단 접이식 콘솔 드로어 (MiniHub .console-heading + #consoleDrawer)
+        // 3. MiniHub 접이식 하단 콘솔 패널 (.console-pane)
         HorizontalDivider(color = colors.editorBorder, thickness = 1.dp)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(34.dp)
-                .background(colors.editorHeader)
+                .height(30.dp)
+                .background(colors.editorSidebar)
                 .clickable { onToggleConsole() }
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -954,107 +828,77 @@ fun MiniHubPreviewAndConsolePane(
                 imageVector = Icons.Outlined.Terminal,
                 contentDescription = null,
                 tint = colors.editorMuted,
-                modifier = Modifier.size(14.dp)
+                modifier = Modifier.size(13.dp)
             )
             Text(
-                text = "콘솔",
+                text = "CONSOLE",
                 color = colors.editorMuted,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.6.sp
             )
             Surface(
-                color = colors.hover,
+                color = colors.panel,
                 shape = RoundedCornerShape(4.dp)
             ) {
                 Text(
-                    text = consoleLogs.size.toString(),
+                    text = "${consoleLogs.size}",
                     color = colors.editorText,
                     fontSize = 9.sp,
                     fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                 )
             }
             Spacer(Modifier.weight(1f))
-            IconButton(
-                onClick = onClearConsole,
-                modifier = Modifier.size(24.dp)
-            ) {
+            IconButton(onClick = onClearConsole, modifier = Modifier.size(22.dp)) {
                 Icon(
                     imageVector = Icons.Outlined.DeleteOutline,
-                    contentDescription = "콘솔 비우기",
+                    contentDescription = "콘솔 지우기",
                     tint = colors.editorMuted,
-                    modifier = Modifier.size(14.dp)
+                    modifier = Modifier.size(13.dp)
                 )
             }
-            Text(
-                text = if (isConsoleExpanded) "⌄" else "⌃",
-                color = colors.editorMuted,
-                fontSize = 13.sp
+            Icon(
+                imageVector = if (isConsoleExpanded) Icons.Outlined.KeyboardArrowDown else Icons.Outlined.KeyboardArrowUp,
+                contentDescription = "콘솔 펼치기/접기",
+                tint = colors.editorMuted,
+                modifier = Modifier.size(15.dp)
             )
         }
 
         if (isConsoleExpanded) {
             HorizontalDivider(color = colors.editorBorder, thickness = 1.dp)
-            Box(
+            LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(145.dp)
+                    .height(125.dp)
                     .background(colors.editorBg)
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                if (consoleLogs.isEmpty()) {
-                    Text(
-                        text = "실행 결과가 여기에 표시됩니다.",
-                        color = colors.editorMuted,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.padding(12.dp)
-                    )
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                items(consoleLogs) { log ->
+                    val logColor = when (log.level) {
+                        "error" -> colors.red
+                        "warn" -> colors.amber
+                        else -> colors.editorText
+                    }
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        items(consoleLogs, key = { it.id }) { item ->
-                            val entryColor = when (item.level) {
-                                ConsoleLogLevel.WARN -> colors.amber
-                                ConsoleLogLevel.ERROR, ConsoleLogLevel.RUNTIME -> colors.red
-                                ConsoleLogLevel.INFO -> colors.editorText
-                            }
-                            Column {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(
-                                        text = item.timestamp,
-                                        color = colors.editorMuted,
-                                        fontSize = 9.sp,
-                                        fontFamily = FontFamily.Monospace
-                                    )
-                                    Text(
-                                        text = buildString {
-                                            append(item.message)
-                                            if (item.lineNumber != null) append(" (L${item.lineNumber})")
-                                        },
-                                        color = entryColor,
-                                        fontSize = 10.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                if (item.hint != null) {
-                                    Text(
-                                        text = "해결 힌트 · ${item.hint}",
-                                        color = colors.editorMuted,
-                                        fontSize = 10.sp,
-                                        modifier = Modifier.padding(start = 52.dp, top = 2.dp)
-                                    )
-                                }
-                                HorizontalDivider(
-                                    color = colors.editorBorder.copy(alpha = 0.5f),
-                                    thickness = 0.5.dp,
-                                    modifier = Modifier.padding(top = 4.dp)
-                                )
-                            }
-                        }
+                        Text(
+                            text = log.timestampText,
+                            color = colors.editorMuted,
+                            fontSize = 9.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = if (log.lineNumber != null) "${log.message} (L${log.lineNumber})" else log.message,
+                            color = logColor,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
             }
@@ -1063,52 +907,14 @@ fun MiniHubPreviewAndConsolePane(
 }
 
 @Composable
-fun FileExtensionBadge(path: String) {
+private fun fileExtAccentColor(fileName: String): Color {
     val colors = AkashicTheme.colors
-    val ext = path.substringAfterLast('.', "").lowercase()
-    val (symbol, tint) = when (ext) {
-        "html", "htm" -> "◇" to colors.syntaxHtml
-        "css" -> "#" to colors.syntaxCss
-        "js", "mjs", "cjs", "ts", "tsx" -> "JS" to colors.syntaxJs
-        "json" -> "{}" to colors.syntaxJson
-        "kt", "kts" -> "KT" to colors.syntaxKt
-        "md" -> "M↓" to colors.editorAccent
-        "xml" -> "<>" to colors.syntaxHtml
-        else -> "≡" to colors.editorMuted
+    return when (fileName.substringAfterLast('.', "").lowercase()) {
+        "html", "htm" -> colors.syntaxHtml
+        "css", "scss" -> colors.syntaxCss
+        "js", "jsx", "ts", "tsx" -> colors.syntaxJs
+        "json" -> colors.syntaxJson
+        "kt", "kts", "java" -> colors.syntaxKt
+        else -> colors.editorMuted
     }
-    Text(
-        text = symbol,
-        color = tint,
-        fontSize = 10.sp,
-        fontFamily = FontFamily.Monospace,
-        fontWeight = FontWeight.Bold
-    )
-}
-
-private fun buildAndroidNativeSummaryHtml(project: Project, rootDir: File): String {
-    val files = rootDir.walkTopDown()
-        .filter { it.isFile }
-        .map { it.relativeTo(rootDir).path }
-        .take(30)
-        .joinToString("") { "<li>$it</li>" }
-
-    return """
-        <!DOCTYPE html>
-        <html lang="ko">
-        <head><meta charset="UTF-8"><style>
-        body { font-family: sans-serif; background: #14151d; color: #d8d9e6; padding: 20px; font-size: 13px; }
-        .card { background: #1b1c27; border: 1px solid #292a36; border-radius: 10px; padding: 16px; }
-        h2 { margin: 0 0 8px; color: #ab91ff; font-size: 16px; }
-        p { color: #797d94; line-height: 1.6; }
-        ul { font-family: monospace; font-size: 11px; color: #d8d9e6; padding-left: 18px; }
-        </style></head>
-        <body>
-          <div class="card">
-            <h2>Android Native 프로젝트 구조 미리보기</h2>
-            <p><b>${project.name}</b> — Android 네이티브 프로젝트는 기기 내 로컬 컴파일 대신 상단 <b>GitHub / 빌드</b> 메뉴에서 GitHub Actions 원격 빌드로 Debug APK 및 서명된 Release AAB를 생성합니다.</p>
-            <ul>$files</ul>
-          </div>
-        </body>
-        </html>
-    """.trimIndent()
 }
