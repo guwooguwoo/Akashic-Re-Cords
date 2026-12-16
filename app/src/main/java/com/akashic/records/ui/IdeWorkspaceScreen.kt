@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Splitscreen
@@ -112,6 +115,7 @@ fun IdeWorkspaceScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun IdeWorkspaceEditorScreen(
     viewModel: IdeWorkspaceViewModel
@@ -184,29 +188,50 @@ private fun IdeWorkspaceEditorScreen(
             if (state.isExplorerDrawerOpen) drawerState.open() else drawerState.close()
         }
 
-        @OptIn(ExperimentalMaterial3Api::class)
+        // 태블릿 가로 작업 공간은 두 개의 독립 편집 그룹을 사용한다.
+        // EditorSessionManager의 기존 분할 기능을 재사용하며 파일/세션 데이터는 새로 만들지 않는다.
+        LaunchedEffect(isTabletWide, state.activeProject?.id, state.editorSession?.groups?.size) {
+            if (isTabletWide && state.activeProject != null && state.editorSession?.groups?.size == 1) {
+                viewModel.toggleSplitEditor()
+            }
+        }
+
+        val explorerContent: @Composable () -> Unit = {
+            FileExplorerSidebar(
+                entries = state.fileEntries,
+                activeFilePath = state.activeTab?.fileRelativePath,
+                searchQuery = state.fileSearchQuery,
+                showHiddenFiles = state.showHiddenFiles,
+                onSearchQueryChanged = viewModel::updateFileSearchQuery,
+                onToggleHiddenFiles = viewModel::toggleShowHiddenFiles,
+                onNewFileClick = {
+                    scope.launch { drawerState.close() }
+                    showNewFileDialog = true
+                },
+                onFileSelected = { path ->
+                    scope.launch { drawerState.close() }
+                    viewModel.openFileInEditor(path)
+                },
+                onDeleteFile = viewModel::deleteFileWithSnapshot,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
         val mainScaffold: @Composable () -> Unit = {
             Scaffold(
                 topBar = {
                     TopAppBar(
                         navigationIcon = {
-                            if (!isTabletWide) {
-                                IconButton(onClick = {
-                                    scope.launch { drawerState.open() }
-                                }) {
-                                    Icon(Icons.Default.Menu, contentDescription = "파일 탐색기 열기")
-                                }
+                            IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                                Icon(Icons.Default.Menu, contentDescription = "파일 탐색기 열기")
                             }
                         },
                         title = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box {
                                     TextButton(onClick = { showProjectMenu = true }) {
                                         Text(
-                                            text = state.activeProject?.name ?: "프로젝트 선택",
+                                            state.activeProject?.name ?: "프로젝트 선택",
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             fontWeight = FontWeight.Bold
@@ -216,18 +241,18 @@ private fun IdeWorkspaceEditorScreen(
                                         expanded = showProjectMenu,
                                         onDismissRequest = { showProjectMenu = false }
                                     ) {
-                                        state.projects.forEach { proj ->
+                                        state.projects.forEach { project ->
                                             DropdownMenuItem(
-                                                text = { Text("${proj.name} (${proj.type})") },
+                                                text = { Text("${project.name} (${project.type})") },
                                                 onClick = {
                                                     showProjectMenu = false
-                                                    viewModel.selectProject(proj)
+                                                    viewModel.selectProject(project)
                                                 }
                                             )
                                         }
                                         HorizontalDivider()
                                         DropdownMenuItem(
-                                            text = { Text("+ 새 프로젝트 생성") },
+                                            text = { Text("새 프로젝트") },
                                             onClick = {
                                                 showProjectMenu = false
                                                 showNewProjectDialog = true
@@ -235,16 +260,12 @@ private fun IdeWorkspaceEditorScreen(
                                         )
                                     }
                                 }
-
                                 Badge(
-                                    containerColor = if (state.hasUnsavedChanges) {
-                                        MaterialTheme.colorScheme.errorContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.secondaryContainer
-                                    }
+                                    containerColor = if (state.hasUnsavedChanges) MaterialTheme.colorScheme.errorContainer
+                                    else MaterialTheme.colorScheme.secondaryContainer
                                 ) {
                                     Text(
-                                        text = if (state.hasUnsavedChanges) "미저장" else "저장됨",
+                                        if (state.hasUnsavedChanges) "미저장" else "저장됨",
                                         modifier = Modifier.padding(horizontal = 4.dp)
                                     )
                                 }
@@ -255,7 +276,10 @@ private fun IdeWorkspaceEditorScreen(
                                 Icon(Icons.Default.Save, contentDescription = "저장")
                             }
                             IconButton(onClick = viewModel::togglePreviewPanel) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = "실행/미리보기")
+                                Icon(
+                                    if (state.smartphoneSection == SmartphoneFocusSection.PREVIEW) Icons.Default.Code else Icons.Default.PlayArrow,
+                                    contentDescription = if (state.smartphoneSection == SmartphoneFocusSection.PREVIEW) "편집기로 돌아가기" else "미리보기"
+                                )
                             }
                             IconButton(onClick = { showAiPromptDialog = true }) {
                                 Icon(Icons.Default.AutoAwesome, contentDescription = "AI 어시스턴트")
@@ -263,53 +287,35 @@ private fun IdeWorkspaceEditorScreen(
                             IconButton(onClick = { showGitHubDialog = true }) {
                                 Icon(Icons.Default.CloudUpload, contentDescription = "GitHub")
                             }
-                            IconButton(onClick = { showBuildDialog = true }) {
-                                Icon(Icons.Default.Build, contentDescription = "원격 빌드")
-                            }
-                            IconButton(onClick = viewModel::toggleSplitEditor) {
-                                Icon(Icons.Default.Splitscreen, contentDescription = "분할 편집 전환")
-                            }
-                            IconButton(onClick = viewModel::cycleLayoutMode) {
-                                Icon(Icons.Default.ViewSidebar, contentDescription = "레이아웃 모드 전환")
+                            var showMoreMenu by remember { mutableStateOf(false) }
+                            Box {
+                                IconButton(onClick = { showMoreMenu = true }) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = "추가 작업")
+                                }
+                                DropdownMenu(
+                                    expanded = showMoreMenu,
+                                    onDismissRequest = { showMoreMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("원격 빌드") },
+                                        onClick = { showMoreMenu = false; showBuildDialog = true }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("편집기 분할 전환") },
+                                        onClick = { showMoreMenu = false; viewModel.toggleSplitEditor() }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("레이아웃 모드 전환") },
+                                        onClick = { showMoreMenu = false; viewModel.cycleLayoutMode() }
+                                    )
+                                }
                             }
                         }
                     )
-                },
-                bottomBar = {
-                    if (!isTabletWide) {
-                        NavigationBar {
-                            NavigationBarItem(
-                                selected = state.smartphoneSection == SmartphoneFocusSection.EDITOR,
-                                onClick = { viewModel.setSmartphoneSection(SmartphoneFocusSection.EDITOR) },
-                                icon = { Icon(Icons.Default.Code, contentDescription = "편집기") },
-                                label = { Text("편집기") }
-                            )
-                            NavigationBarItem(
-                                selected = state.smartphoneSection == SmartphoneFocusSection.EXPLORER,
-                                onClick = { viewModel.setSmartphoneSection(SmartphoneFocusSection.EXPLORER) },
-                                icon = { Icon(Icons.Default.FolderOpen, contentDescription = "파일") },
-                                label = { Text("파일") }
-                            )
-                            NavigationBarItem(
-                                selected = state.smartphoneSection == SmartphoneFocusSection.PREVIEW,
-                                onClick = { viewModel.setSmartphoneSection(SmartphoneFocusSection.PREVIEW) },
-                                icon = { Icon(Icons.Default.PlayArrow, contentDescription = "미리보기") },
-                                label = { Text("미리보기") }
-                            )
-                            NavigationBarItem(
-                                selected = state.smartphoneSection == SmartphoneFocusSection.CONSOLE,
-                                onClick = { viewModel.setSmartphoneSection(SmartphoneFocusSection.CONSOLE) },
-                                icon = { Icon(Icons.Default.Terminal, contentDescription = "콘솔") },
-                                label = { Text("콘솔 (${state.diagnostics.size})") }
-                            )
-                        }
-                    }
                 }
             ) { innerPadding ->
                 Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
+                    modifier = Modifier.fillMaxSize().padding(innerPadding)
                 ) {
                     state.statusBannerMessage?.let { banner ->
                         Surface(
@@ -317,20 +323,15 @@ private fun IdeWorkspaceEditorScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = banner,
+                                    banner,
                                     style = MaterialTheme.typography.labelMedium,
                                     modifier = Modifier.weight(1f)
                                 )
-                                IconButton(
-                                    onClick = viewModel::dismissBanner,
-                                    modifier = Modifier.size(20.dp)
-                                ) {
+                                IconButton(onClick = viewModel::dismissBanner, modifier = Modifier.size(28.dp)) {
                                     Icon(Icons.Default.Close, contentDescription = "알림 닫기")
                                 }
                             }
@@ -338,36 +339,28 @@ private fun IdeWorkspaceEditorScreen(
                     }
 
                     if (isTabletWide) {
-                        // 태블릿 분할형 레이아웃: 좌측 탐색기 + 중앙 편집기(+분할) + 우측 미리보기 + 하단 콘솔
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                        ) {
-                            FileExplorerSidebar(
-                                entries = state.fileEntries,
-                                activeFilePath = state.activeTab?.fileRelativePath,
-                                searchQuery = state.fileSearchQuery,
-                                showHiddenFiles = state.showHiddenFiles,
-                                onSearchQueryChanged = viewModel::updateFileSearchQuery,
-                                onToggleHiddenFiles = viewModel::toggleShowHiddenFiles,
-                                onNewFileClick = { showNewFileDialog = true },
-                                onFileSelected = viewModel::openFileInEditor,
-                                onDeleteFile = viewModel::deleteFileWithSnapshot,
-                                modifier = Modifier
-                                    .width(250.dp)
-                                    .fillMaxHeight()
-                            )
+                        val groups = state.editorSession?.groups.orEmpty()
+                        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            // 편집기 1 (35%)
+                            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                groups.getOrNull(0)?.let { group ->
+                                    SplitGroupPane(group, state, viewModel, Modifier.fillMaxSize())
+                                } ?: EditorAreaWithTabs(state, viewModel, Modifier.fillMaxSize())
+                            }
                             VerticalDivider()
-                            EditorAreaWithTabs(
-                                state = state,
-                                viewModel = viewModel,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                            )
-                            if (state.isPreviewVisible) {
-                                VerticalDivider()
+                            // 편집기 2 (35%) — 기존 EditorSessionManager의 두 번째 그룹 사용
+                            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                groups.getOrNull(1)?.let { group ->
+                                    SplitGroupPane(group, state, viewModel, Modifier.fillMaxSize())
+                                } ?: Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surfaceVariant) {
+                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Text("두 번째 편집기 준비 중", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                            VerticalDivider()
+                            // 미리보기 (30%)
+                            Box(modifier = Modifier.weight(0.86f).fillMaxHeight()) {
                                 IsolatedPreviewPane(
                                     project = state.activeProject,
                                     activeFilePath = state.activeTab?.fileRelativePath,
@@ -377,54 +370,19 @@ private fun IdeWorkspaceEditorScreen(
                                     onSelectPreset = viewModel::setPreviewPreset,
                                     onRefresh = viewModel::refreshPreview,
                                     onJsError = viewModel::onPreviewJsError,
-                                    modifier = Modifier
-                                        .weight(0.85f)
-                                        .fillMaxHeight()
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                ConsoleFloatingControl(
+                                    state = state,
+                                    viewModel = viewModel,
+                                    modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp)
                                 )
                             }
                         }
-                        HorizontalDivider()
-                        ConsoleAndDiagnosticsPanel(
-                            diagnostics = state.diagnostics,
-                            logs = state.consoleLogs,
-                            isExpanded = state.isConsoleExpanded,
-                            onToggleExpand = viewModel::toggleConsoleExpanded,
-                            onClearLogs = viewModel::clearConsoleLogs,
-                            onDiagnosticClick = { diag -> viewModel.openFileInEditor(diag.fileRelativePath) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(if (state.isConsoleExpanded) 170.dp else 40.dp)
-                        )
                     } else {
-                        // 스마트폰 집중형 레이아웃
-                        when (state.smartphoneSection) {
-                            SmartphoneFocusSection.EDITOR -> {
-                                EditorAreaWithTabs(
-                                    state = state,
-                                    viewModel = viewModel,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxWidth()
-                                )
-                            }
-                            SmartphoneFocusSection.EXPLORER -> {
-                                FileExplorerSidebar(
-                                    entries = state.fileEntries,
-                                    activeFilePath = state.activeTab?.fileRelativePath,
-                                    searchQuery = state.fileSearchQuery,
-                                    showHiddenFiles = state.showHiddenFiles,
-                                    onSearchQueryChanged = viewModel::updateFileSearchQuery,
-                                    onToggleHiddenFiles = viewModel::toggleShowHiddenFiles,
-                                    onNewFileClick = { showNewFileDialog = true },
-                                    onFileSelected = viewModel::openFileInEditor,
-                                    onDeleteFile = viewModel::deleteFileWithSnapshot,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxWidth()
-                                )
-                            }
-                            SmartphoneFocusSection.PREVIEW -> {
-                                IsolatedPreviewPane(
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            when (state.smartphoneSection) {
+                                SmartphoneFocusSection.PREVIEW -> IsolatedPreviewPane(
                                     project = state.activeProject,
                                     activeFilePath = state.activeTab?.fileRelativePath,
                                     activeFileContent = state.activeTab?.let { state.openFileContents[it.fileRelativePath] }.orEmpty(),
@@ -433,22 +391,24 @@ private fun IdeWorkspaceEditorScreen(
                                     onSelectPreset = viewModel::setPreviewPreset,
                                     onRefresh = viewModel::refreshPreview,
                                     onJsError = viewModel::onPreviewJsError,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxWidth()
+                                    modifier = Modifier.fillMaxSize()
                                 )
-                            }
-                            SmartphoneFocusSection.CONSOLE -> {
-                                ConsoleAndDiagnosticsPanel(
+                                SmartphoneFocusSection.CONSOLE -> ConsoleAndDiagnosticsPanel(
                                     diagnostics = state.diagnostics,
                                     logs = state.consoleLogs,
                                     isExpanded = true,
                                     onToggleExpand = {},
                                     onClearLogs = viewModel::clearConsoleLogs,
                                     onDiagnosticClick = { diag -> viewModel.openFileInEditor(diag.fileRelativePath) },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxWidth()
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                else -> EditorAreaWithTabs(state, viewModel, Modifier.fillMaxSize())
+                            }
+                            if (state.smartphoneSection == SmartphoneFocusSection.PREVIEW) {
+                                ConsoleFloatingControl(
+                                    state = state,
+                                    viewModel = viewModel,
+                                    modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp)
                                 )
                             }
                         }
@@ -457,35 +417,62 @@ private fun IdeWorkspaceEditorScreen(
             }
         }
 
-        if (!isTabletWide) {
-            ModalNavigationDrawer(
-                drawerState = drawerState,
-                drawerContent = {
-                    ModalDrawerSheet(modifier = Modifier.width(280.dp)) {
-                        FileExplorerSidebar(
-                            entries = state.fileEntries,
-                            activeFilePath = state.activeTab?.fileRelativePath,
-                            searchQuery = state.fileSearchQuery,
-                            showHiddenFiles = state.showHiddenFiles,
-                            onSearchQueryChanged = viewModel::updateFileSearchQuery,
-                            onToggleHiddenFiles = viewModel::toggleShowHiddenFiles,
-                            onNewFileClick = {
-                                scope.launch { drawerState.close() }
-                                showNewFileDialog = true
-                            },
-                            onFileSelected = { path ->
-                                scope.launch { drawerState.close() }
-                                viewModel.openFileInEditor(path)
-                            },
-                            onDeleteFile = viewModel::deleteFileWithSnapshot,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                },
-                content = mainScaffold
-            )
-        } else {
-            mainScaffold()
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            drawerContent = {
+                ModalDrawerSheet(
+                    modifier = Modifier.width(if (isTabletWide) 320.dp else 300.dp)
+                ) { explorerContent() }
+            },
+            content = mainScaffold
+        )
+    }
+}
+
+
+@Composable
+private fun ConsoleFloatingControl(
+    state: IdeWorkspaceUiState,
+    viewModel: IdeWorkspaceViewModel,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier = modifier) {
+        androidx.compose.material3.FloatingActionButton(
+            onClick = { expanded = !expanded },
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+        ) {
+            Box {
+                Icon(Icons.Default.Terminal, contentDescription = "콘솔 열기")
+                val errorCount = state.diagnostics.count { it.severity == DiagnosticSeverity.ERROR }
+                if (errorCount > 0) {
+                    Badge(modifier = Modifier.align(Alignment.TopEnd)) { Text(errorCount.toString()) }
+                }
+            }
+        }
+        if (expanded) {
+            Box(modifier = Modifier.align(Alignment.BottomEnd).padding(bottom = 68.dp)) {
+            Surface(
+                modifier = Modifier.widthIn(min = 260.dp, max = 420.dp).heightIn(max = 320.dp),
+                shape = RoundedCornerShape(16.dp),
+                tonalElevation = 6.dp,
+                shadowElevation = 8.dp
+            ) {
+                ConsoleAndDiagnosticsPanel(
+                    diagnostics = state.diagnostics,
+                    logs = state.consoleLogs,
+                    isExpanded = true,
+                    onToggleExpand = { expanded = false },
+                    onClearLogs = viewModel::clearConsoleLogs,
+                    onDiagnosticClick = { diagnostic ->
+                        expanded = false
+                        viewModel.openFileInEditor(diagnostic.fileRelativePath)
+                    },
+                    modifier = Modifier.heightIn(min = 180.dp, max = 320.dp)
+                )
+            }
+            }
         }
     }
 }
