@@ -62,6 +62,7 @@ data class PendingAiProposalUiState(
 
 data class IdeWorkspaceUiState(
     val projects: List<Project> = emptyList(),
+    val isProjectsLoaded: Boolean = false,
     val activeProject: Project? = null,
     val fileEntries: List<FileEntry> = emptyList(),
     val showHiddenFiles: Boolean = false,
@@ -126,20 +127,18 @@ class IdeWorkspaceViewModel(
                 .first()
                 .map { it.toDomain() }
 
-            _uiState.update { it.copy(projects = initialProjects, isOfflineBundleReady = false) }
+            _uiState.update {
+                it.copy(
+                    projects = initialProjects,
+                    isProjectsLoaded = true,
+                    isOfflineBundleReady = false
+                )
+            }
             appendLog("SYSTEM", "프로젝트 메타데이터 로드 완료: ${initialProjects.size}개")
             appendLog("SYSTEM", "오프라인 편집기 번들은 별도 검증 전까지 준비 완료로 표시하지 않습니다.")
 
-            if (initialProjects.isEmpty()) {
-                createProject(
-                    name = "AkashicStarterWeb",
-                    description = "모바일 IDE 기본 웹 스타터 프로젝트",
-                    type = ProjectType.WEB,
-                    useTemplate = true
-                )
-            } else {
-                initialProjects.firstOrNull()?.let(::selectProject)
-            }
+            // 앱 시작 시 프로젝트를 자동 생성하거나 임의로 열지 않는다.
+            // 사용자가 프로젝트 목록에서 직접 선택한 경우에만 IDE로 진입한다.
 
             container.database.projectDao().observeAllProjects().collect { entities ->
                 val projects = entities.map { it.toDomain() }
