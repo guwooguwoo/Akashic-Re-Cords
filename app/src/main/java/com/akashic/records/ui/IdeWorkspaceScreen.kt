@@ -1,729 +1,663 @@
 package com.akashic.records.ui
 
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudUpload
-import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.InsertDriveFile
-import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Save
-import androidx.compose.material.icons.filled.Splitscreen
-import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.filled.ViewSidebar
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material3.Badge
-import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.VerticalDivider
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.akashic.records.core.model.Diagnostic
-import com.akashic.records.core.model.DiagnosticSeverity
-import com.akashic.records.core.model.EditorGroup
-import com.akashic.records.core.model.EditorSplitOrientation
-import com.akashic.records.core.model.FileEntry
-import com.akashic.records.ui.components.AiAssistantPromptDialog
-import com.akashic.records.ui.components.AiProposalApprovalDialog
-import com.akashic.records.ui.components.GitHubSyncDialog
-import com.akashic.records.ui.components.IsolatedCodeEditorPane
-import com.akashic.records.ui.components.IsolatedPreviewPane
-import com.akashic.records.ui.components.NewFileDialog
-import com.akashic.records.ui.components.NewProjectDialog
-import com.akashic.records.ui.components.RemoteBuildDialog
-import kotlinx.coroutines.launch
+import androidx.compose.ui.unit.sp
+import com.akashic.records.ui.components.AiAssistantModal
+import com.akashic.records.ui.components.AiProposalApprovalModal
+import com.akashic.records.ui.components.GitHubAndBuildModal
+import com.akashic.records.ui.components.MiniHubEditorPane
+import com.akashic.records.ui.components.MiniHubFileExplorerSidebar
+import com.akashic.records.ui.components.MiniHubPreviewAndConsolePane
+import com.akashic.records.ui.components.NewPathNodeModal
+import com.akashic.records.ui.components.NewProjectModal
+import com.akashic.records.ui.components.ProjectManagerModal
+import com.akashic.records.ui.components.WorkspaceSettingsModal
+import com.akashic.records.ui.theme.AkashicTheme
 
 /**
- * 스마트폰 집중형 / 태블릿 분할형 적응형 모바일 IDE 메인 워크스페이스 화면 (명세서 7장).
+ * MiniHub의 레이아웃 구조(컴팩트 헤더 + 모바일 2탭 전환 + 슬라이드 탐색기 + 에디터/미리보기 + 하단 상태바)를
+ * 모바일(Compact)과 태블릿(Expanded) 화면에 맞게 통합한 Akashic Re Cords 메인 워크스페이스 화면입니다.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun IdeWorkspaceScreen(
     viewModel: IdeWorkspaceViewModel
 ) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
-    if (state.activeProject == null) {
-        ProjectListScreen(
-            projects = state.projects,
-            isProjectsLoaded = state.isProjectsLoaded,
-            isBusy = state.isBusy,
-            onSelectProject = viewModel::selectProject,
-            onCreateProject = viewModel::createProject
-        )
-    } else {
-        IdeWorkspaceEditorScreen(viewModel = viewModel)
-    }
-}
+    val state by viewModel.uiState.collectAsState()
+    val colors = AkashicTheme.colors
+    val context = LocalContext.current
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun IdeWorkspaceEditorScreen(
-    viewModel: IdeWorkspaceViewModel
-) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
-
-    var showNewProjectDialog by remember { mutableStateOf(false) }
-    var showNewFileDialog by remember { mutableStateOf(false) }
-    var showAiPromptDialog by remember { mutableStateOf(false) }
-    var showGitHubDialog by remember { mutableStateOf(false) }
-    var showBuildDialog by remember { mutableStateOf(false) }
-    var showProjectMenu by remember { mutableStateOf(false) }
-
-    // AI 변경 제안 대기 상태가 생기면 즉시 사용자 승인 Diff 다이얼로그 표시 (명세서 9.4항)
-    state.pendingAiProposal?.let { pending ->
-        AiProposalApprovalDialog(
-            pending = pending,
-            onApprove = viewModel::approveAndApplyAiProposal,
-            onReject = viewModel::rejectAiProposal
-        )
-    }
-
-    if (showNewProjectDialog) {
-        NewProjectDialog(
-            onDismiss = { showNewProjectDialog = false },
-            onCreateProject = viewModel::createProject
-        )
-    }
-    if (showNewFileDialog) {
-        NewFileDialog(
-            onDismiss = { showNewFileDialog = false },
-            onCreateFile = viewModel::createNewFile
-        )
-    }
-    if (showAiPromptDialog) {
-        AiAssistantPromptDialog(
-            activeFilePath = state.activeTab?.fileRelativePath,
-            onDismiss = { showAiPromptDialog = false },
-            onRequestProposal = viewModel::generateAiImprovementProposal
-        )
-    }
-    if (showGitHubDialog) {
-        GitHubSyncDialog(
-            gitState = state.gitState,
-            onDismiss = { showGitHubDialog = false },
-            onPush = viewModel::triggerGitHubSync
-        )
-    }
-    if (showBuildDialog) {
-        RemoteBuildDialog(
-            latestBuild = state.latestBuildRecord,
-            artifacts = state.buildArtifacts,
-            onDismiss = { showBuildDialog = false },
-            onTriggerBuild = viewModel::triggerRemoteBuild
-        )
-    }
-
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val isTabletWide = when (state.layoutMode) {
-            WorkspaceLayoutMode.AUTO -> maxWidth >= 840.dp
-            WorkspaceLayoutMode.SMARTPHONE_FOCUS -> false
-            WorkspaceLayoutMode.TABLET_SPLIT -> true
-        }
-
-        val drawerState = rememberDrawerState(
-            initialValue = if (state.isExplorerDrawerOpen) DrawerValue.Open else DrawerValue.Closed
-        )
-        LaunchedEffect(state.isExplorerDrawerOpen) {
-            if (state.isExplorerDrawerOpen) drawerState.open() else drawerState.close()
-        }
-
-        // 태블릿 가로 작업 공간은 두 개의 독립 편집 그룹을 사용한다.
-        // EditorSessionManager의 기존 분할 기능을 재사용하며 파일/세션 데이터는 새로 만들지 않는다.
-        LaunchedEffect(isTabletWide, state.activeProject?.id, state.editorSession?.groups?.size) {
-            if (isTabletWide && state.activeProject != null && state.editorSession?.groups?.size == 1) {
-                viewModel.toggleSplitEditor()
+    val zipPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        uri ?: return@rememberLauncherForActivityResult
+        var displayName = "imported_project.zip"
+        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && cursor.moveToFirst()) {
+                displayName = cursor.getString(idx) ?: displayName
             }
         }
-
-        val explorerContent: @Composable () -> Unit = {
-            FileExplorerSidebar(
-                entries = state.fileEntries,
-                activeFilePath = state.activeTab?.fileRelativePath,
-                searchQuery = state.fileSearchQuery,
-                showHiddenFiles = state.showHiddenFiles,
-                onSearchQueryChanged = viewModel::updateFileSearchQuery,
-                onToggleHiddenFiles = viewModel::toggleShowHiddenFiles,
-                onNewFileClick = {
-                    scope.launch { drawerState.close() }
-                    showNewFileDialog = true
-                },
-                onFileSelected = { path ->
-                    scope.launch { drawerState.close() }
-                    viewModel.openFileInEditor(path)
-                },
-                onDeleteFile = viewModel::deleteFileWithSnapshot,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-
-        val mainScaffold: @Composable () -> Unit = {
-            Scaffold(
-                topBar = {
-                    TopAppBar(
-                        navigationIcon = {
-                            IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                                Icon(Icons.Default.Menu, contentDescription = "파일 탐색기 열기")
-                            }
-                        },
-                        title = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box {
-                                    TextButton(onClick = { showProjectMenu = true }) {
-                                        Text(
-                                            state.activeProject?.name ?: "프로젝트 선택",
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                    DropdownMenu(
-                                        expanded = showProjectMenu,
-                                        onDismissRequest = { showProjectMenu = false }
-                                    ) {
-                                        state.projects.forEach { project ->
-                                            DropdownMenuItem(
-                                                text = { Text("${project.name} (${project.type})") },
-                                                onClick = {
-                                                    showProjectMenu = false
-                                                    viewModel.selectProject(project)
-                                                }
-                                            )
-                                        }
-                                        HorizontalDivider()
-                                        DropdownMenuItem(
-                                            text = { Text("새 프로젝트") },
-                                            onClick = {
-                                                showProjectMenu = false
-                                                showNewProjectDialog = true
-                                            }
-                                        )
-                                    }
-                                }
-                                Badge(
-                                    containerColor = if (state.hasUnsavedChanges) MaterialTheme.colorScheme.errorContainer
-                                    else MaterialTheme.colorScheme.secondaryContainer
-                                ) {
-                                    Text(
-                                        if (state.hasUnsavedChanges) "미저장" else "저장됨",
-                                        modifier = Modifier.padding(horizontal = 4.dp)
-                                    )
-                                }
-                            }
-                        },
-                        actions = {
-                            IconButton(onClick = viewModel::saveActiveFile) {
-                                Icon(Icons.Default.Save, contentDescription = "저장")
-                            }
-                            IconButton(onClick = viewModel::togglePreviewPanel) {
-                                Icon(
-                                    if (state.smartphoneSection == SmartphoneFocusSection.PREVIEW) Icons.Default.Code else Icons.Default.PlayArrow,
-                                    contentDescription = if (state.smartphoneSection == SmartphoneFocusSection.PREVIEW) "편집기로 돌아가기" else "미리보기"
-                                )
-                            }
-                            IconButton(onClick = { showAiPromptDialog = true }) {
-                                Icon(Icons.Default.AutoAwesome, contentDescription = "AI 어시스턴트")
-                            }
-                            IconButton(onClick = { showGitHubDialog = true }) {
-                                Icon(Icons.Default.CloudUpload, contentDescription = "GitHub")
-                            }
-                            var showMoreMenu by remember { mutableStateOf(false) }
-                            Box {
-                                IconButton(onClick = { showMoreMenu = true }) {
-                                    Icon(Icons.Default.MoreVert, contentDescription = "추가 작업")
-                                }
-                                DropdownMenu(
-                                    expanded = showMoreMenu,
-                                    onDismissRequest = { showMoreMenu = false }
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text("원격 빌드") },
-                                        onClick = { showMoreMenu = false; showBuildDialog = true }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("편집기 분할 전환") },
-                                        onClick = { showMoreMenu = false; viewModel.toggleSplitEditor() }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("레이아웃 모드 전환") },
-                                        onClick = { showMoreMenu = false; viewModel.cycleLayoutMode() }
-                                    )
-                                }
-                            }
-                        }
-                    )
-                }
-            ) { innerPadding ->
-                Column(
-                    modifier = Modifier.fillMaxSize().padding(innerPadding)
-                ) {
-                    state.statusBannerMessage?.let { banner ->
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    banner,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                IconButton(onClick = viewModel::dismissBanner, modifier = Modifier.size(28.dp)) {
-                                    Icon(Icons.Default.Close, contentDescription = "알림 닫기")
-                                }
-                            }
-                        }
-                    }
-
-                    if (isTabletWide) {
-                        val groups = state.editorSession?.groups.orEmpty()
-                        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                            // 편집기 1 (35%)
-                            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                                groups.getOrNull(0)?.let { group ->
-                                    SplitGroupPane(group, state, viewModel, Modifier.fillMaxSize())
-                                } ?: EditorAreaWithTabs(state, viewModel, Modifier.fillMaxSize())
-                            }
-                            VerticalDivider()
-                            // 편집기 2 (35%) — 기존 EditorSessionManager의 두 번째 그룹 사용
-                            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                                groups.getOrNull(1)?.let { group ->
-                                    SplitGroupPane(group, state, viewModel, Modifier.fillMaxSize())
-                                } ?: Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surfaceVariant) {
-                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                        Text("두 번째 편집기 준비 중", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                            }
-                            VerticalDivider()
-                            // 미리보기 (30%)
-                            Box(modifier = Modifier.weight(0.86f).fillMaxHeight()) {
-                                IsolatedPreviewPane(
-                                    project = state.activeProject,
-                                    activeFilePath = state.activeTab?.fileRelativePath,
-                                    activeFileContent = state.activeTab?.let { state.openFileContents[it.fileRelativePath] }.orEmpty(),
-                                    preset = state.previewPreset,
-                                    refreshNonce = state.previewRefreshNonce,
-                                    onSelectPreset = viewModel::setPreviewPreset,
-                                    onRefresh = viewModel::refreshPreview,
-                                    onJsError = viewModel::onPreviewJsError,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                                ConsoleFloatingControl(
-                                    state = state,
-                                    viewModel = viewModel,
-                                    modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp)
-                                )
-                            }
-                        }
-                    } else {
-                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                            when (state.smartphoneSection) {
-                                SmartphoneFocusSection.PREVIEW -> IsolatedPreviewPane(
-                                    project = state.activeProject,
-                                    activeFilePath = state.activeTab?.fileRelativePath,
-                                    activeFileContent = state.activeTab?.let { state.openFileContents[it.fileRelativePath] }.orEmpty(),
-                                    preset = state.previewPreset,
-                                    refreshNonce = state.previewRefreshNonce,
-                                    onSelectPreset = viewModel::setPreviewPreset,
-                                    onRefresh = viewModel::refreshPreview,
-                                    onJsError = viewModel::onPreviewJsError,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                                SmartphoneFocusSection.CONSOLE -> ConsoleAndDiagnosticsPanel(
-                                    diagnostics = state.diagnostics,
-                                    logs = state.consoleLogs,
-                                    isExpanded = true,
-                                    onToggleExpand = {},
-                                    onClearLogs = viewModel::clearConsoleLogs,
-                                    onDiagnosticClick = { diag -> viewModel.openFileInEditor(diag.fileRelativePath) },
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                                else -> EditorAreaWithTabs(state, viewModel, Modifier.fillMaxSize())
-                            }
-                            if (state.smartphoneSection == SmartphoneFocusSection.PREVIEW) {
-                                ConsoleFloatingControl(
-                                    state = state,
-                                    viewModel = viewModel,
-                                    modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        ModalNavigationDrawer(
-            drawerState = drawerState,
-            drawerContent = {
-                ModalDrawerSheet(
-                    modifier = Modifier.width(if (isTabletWide) 320.dp else 300.dp)
-                ) { explorerContent() }
-            },
-            content = mainScaffold
-        )
+        viewModel.importZipFromUri(context, uri, displayName)
     }
-}
 
-
-@Composable
-private fun ConsoleFloatingControl(
-    state: IdeWorkspaceUiState,
-    viewModel: IdeWorkspaceViewModel,
-    modifier: Modifier = Modifier
-) {
-    var expanded by remember { mutableStateOf(false) }
-    Box(modifier = modifier) {
-        androidx.compose.material3.FloatingActionButton(
-            onClick = { expanded = !expanded },
-            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-        ) {
-            Box {
-                Icon(Icons.Default.Terminal, contentDescription = "콘솔 열기")
-                val errorCount = state.diagnostics.count { it.severity == DiagnosticSeverity.ERROR }
-                if (errorCount > 0) {
-                    Badge(modifier = Modifier.align(Alignment.TopEnd)) { Text(errorCount.toString()) }
-                }
-            }
-        }
-        if (expanded) {
-            Box(modifier = Modifier.align(Alignment.BottomEnd).padding(bottom = 68.dp)) {
-            Surface(
-                modifier = Modifier.widthIn(min = 260.dp, max = 420.dp).heightIn(max = 320.dp),
-                shape = RoundedCornerShape(16.dp),
-                tonalElevation = 6.dp,
-                shadowElevation = 8.dp
-            ) {
-                ConsoleAndDiagnosticsPanel(
-                    diagnostics = state.diagnostics,
-                    logs = state.consoleLogs,
-                    isExpanded = true,
-                    onToggleExpand = { expanded = false },
-                    onClearLogs = viewModel::clearConsoleLogs,
-                    onDiagnosticClick = { diagnostic ->
-                        expanded = false
-                        viewModel.openFileInEditor(diagnostic.fileRelativePath)
-                    },
-                    modifier = Modifier.heightIn(min = 180.dp, max = 320.dp)
-                )
-            }
-            }
-        }
-    }
-}
-
-@Composable
-private fun EditorAreaWithTabs(
-    state: IdeWorkspaceUiState,
-    viewModel: IdeWorkspaceViewModel,
-    modifier: Modifier = Modifier
-) {
-    val session = state.editorSession
-    val groups = session?.groups.orEmpty()
-
-    Column(modifier = modifier) {
-        if (groups.size <= 1) {
-            val singleGroup = groups.firstOrNull()
-            EditorGroupTabStrip(
-                group = singleGroup,
-                onSelectTab = { tabId -> singleGroup?.let { viewModel.selectTab(it.id, tabId) } },
-                onCloseTab = { tabId -> singleGroup?.let { viewModel.closeTab(it.id, tabId) } }
-            )
-            val activeTab = state.activeTab
-            IsolatedCodeEditorPane(
-                projectId = state.activeProject?.id.orEmpty(),
-                activeFilePath = activeTab?.fileRelativePath,
-                content = activeTab?.let { state.openFileContents[it.fileRelativePath] }.orEmpty(),
-                bridgeSequence = state.bridgeSequence,
-                pendingBridgeDispatch = state.pendingBridgeDispatch,
-                onBridgeMessageReceived = viewModel::onWebBridgePayloadReceived,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-            )
-        } else {
-            // 2개 분할 그룹 표시 (가로 또는 세로 분할)
-            if (session?.splitOrientation == EditorSplitOrientation.VERTICAL) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    groups.forEachIndexed { idx, group ->
-                        if (idx > 0) HorizontalDivider()
-                        SplitGroupPane(
-                            group = group,
-                            state = state,
-                            viewModel = viewModel,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                        )
-                    }
-                }
-            } else {
-                Row(modifier = Modifier.fillMaxSize()) {
-                    groups.forEachIndexed { idx, group ->
-                        if (idx > 0) VerticalDivider()
-                        SplitGroupPane(
-                            group = group,
-                            state = state,
-                            viewModel = viewModel,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SplitGroupPane(
-    group: EditorGroup,
-    state: IdeWorkspaceUiState,
-    viewModel: IdeWorkspaceViewModel,
-    modifier: Modifier = Modifier
-) {
-    val tab = group.tabs.firstOrNull { it.id == group.activeTabId } ?: group.tabs.firstOrNull()
-    Column(modifier = modifier) {
-        EditorGroupTabStrip(
-            group = group,
-            onSelectTab = { tabId -> viewModel.selectTab(group.id, tabId) },
-            onCloseTab = { tabId -> viewModel.closeTab(group.id, tabId) }
-        )
-        IsolatedCodeEditorPane(
-            projectId = state.activeProject?.id.orEmpty(),
-            activeFilePath = tab?.fileRelativePath,
-            content = tab?.let { state.openFileContents[it.fileRelativePath] }.orEmpty(),
-            bridgeSequence = state.bridgeSequence,
-            pendingBridgeDispatch = state.pendingBridgeDispatch,
-            onBridgeMessageReceived = viewModel::onWebBridgePayloadReceived,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-        )
-    }
-}
-
-@Composable
-private fun EditorGroupTabStrip(
-    group: EditorGroup?,
-    onSelectTab: (String) -> Unit,
-    onCloseTab: (String) -> Unit
-) {
-    val tabs = group?.tabs.orEmpty()
-    Row(
+    BoxWithConstraints(
         modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceContainer)
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 4.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+            .fillMaxSize()
+            .background(colors.editorBg)
+            .statusBarsPadding()
+            .navigationBarsPadding()
     ) {
-        if (tabs.isEmpty()) {
-            Text(
-                text = "열린 탭 없음",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(8.dp)
+        val isWideScreen = maxWidth >= 768.dp
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            // 1. MiniHub 스타일 상단 컴팩트 헤더
+            MiniHubTopHeader(
+                projectName = state.activeProject?.name ?: "프로젝트 선택",
+                isWideScreen = isWideScreen,
+                isBusy = state.isBusy,
+                onToggleSidebar = { viewModel.toggleSidebar() },
+                onOpenProjectManager = { viewModel.openModal(ActiveModalDialog.PROJECT_MANAGER) },
+                onOpenSettings = { viewModel.openModal(ActiveModalDialog.SETTINGS) },
+                onOpenGitHub = { viewModel.openModal(ActiveModalDialog.GITHUB_AND_BUILD) },
+                onOpenAi = { viewModel.openModal(ActiveModalDialog.AI_ASSISTANT) },
+                onImportZip = { zipPickerLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
+                onRunPreview = { viewModel.runPreview() }
             )
-        } else {
-            tabs.forEach { tab ->
-                val isSelected = tab.id == group?.activeTabId
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = if (isSelected) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surface
-                    },
-                    modifier = Modifier.clickable { onSelectTab(tab.id) }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        val fileName = tab.fileRelativePath.substringAfterLast('/')
-                        Text(
-                            text = if (tab.hasUnsavedDraft) "$fileName *" else fileName,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                        )
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "탭 닫기",
-                            modifier = Modifier
-                                .size(14.dp)
-                                .clickable { onCloseTab(tab.id) }
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
+            HorizontalDivider(color = colors.editorBorder, thickness = 1.dp)
 
-@Composable
-private fun FileExplorerSidebar(
-    entries: List<FileEntry>,
-    activeFilePath: String?,
-    searchQuery: String,
-    showHiddenFiles: Boolean,
-    onSearchQueryChanged: (String) -> Unit,
-    onToggleHiddenFiles: () -> Unit,
-    onNewFileClick: () -> Unit,
-    onFileSelected: (String) -> Unit,
-    onDeleteFile: (String) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .padding(8.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "파일 탐색기",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = onToggleHiddenFiles, modifier = Modifier.size(28.dp)) {
-                Icon(
-                    imageVector = if (showHiddenFiles) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                    contentDescription = "숨김 파일 표시 토글",
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            IconButton(onClick = onNewFileClick, modifier = Modifier.size(28.dp)) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = "새 파일",
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = onSearchQueryChanged,
-            placeholder = { Text("파일 검색...", style = MaterialTheme.typography.bodySmall) },
-            singleLine = true,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp)
-        )
-
-        LazyColumn(modifier = Modifier.weight(1f)) {
-            items(entries, key = { it.relativePath }) { entry ->
-                val isSelected = entry.relativePath == activeFilePath
+            // 2. 스마트폰 전용 2탭 전환 바 (코드 에디터 / 미리보기)
+            if (!isWideScreen) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            if (isSelected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
-                            RoundedCornerShape(4.dp)
-                        )
-                        .clickable {
-                            if (!entry.isDirectory) {
-                                onFileSelected(entry.relativePath)
-                            }
-                        }
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .background(colors.editorSidebar)
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(
-                        imageVector = if (entry.isDirectory) Icons.Default.Folder else Icons.Default.InsertDriveFile,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                        tint = if (entry.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = entry.relativePath,
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    MobileTabButton(
+                        label = "코드 에디터",
+                        selected = state.mobileTab == MobileWorkspaceTab.EDITOR,
+                        onClick = { viewModel.setMobileTab(MobileWorkspaceTab.EDITOR) },
                         modifier = Modifier.weight(1f)
                     )
-                    if (!entry.isDirectory) {
-                        Icon(
-                            imageVector = Icons.Default.Delete,
-                            contentDescription = "파일 삭제",
+                    MobileTabButton(
+                        label = "미리보기",
+                        selected = state.mobileTab == MobileWorkspaceTab.PREVIEW,
+                        onClick = { viewModel.setMobileTab(MobileWorkspaceTab.PREVIEW) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                HorizontalDivider(color = colors.editorBorder, thickness = 1.dp)
+            }
+
+            // 3. 메인 워크스페이스 영역
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                if (isWideScreen) {
+                    // 태블릿 / 데스크톱 3단 분할 뷰 (사이드바 + 에디터 + 미리보기)
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        if (state.isSidebarOpen) {
+                            MiniHubFileExplorerSidebar(
+                                activeProject = state.activeProject,
+                                fileEntries = state.fileEntries,
+                                collapsedFolders = state.collapsedFolders,
+                                activeFilePath = state.activeFilePath,
+                                onToggleFolder = { viewModel.toggleFolderExpanded(it) },
+                                onSelectFile = { viewModel.selectFile(it) },
+                                onRequestNewFile = { viewModel.openModal(ActiveModalDialog.NEW_FILE, it) },
+                                onRequestNewFolder = { viewModel.openModal(ActiveModalDialog.NEW_FOLDER, it) },
+                                onDeleteEntry = { viewModel.deleteEntry(it) },
+                                onExportZip = { viewModel.exportProjectZip() },
+                                onOpenProjectManager = { viewModel.openModal(ActiveModalDialog.PROJECT_MANAGER) },
+                                modifier = Modifier.width(235.dp)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .fillMaxHeight()
+                                    .background(colors.editorBorder)
+                            )
+                        }
+
+                        MiniHubEditorPane(
+                            activeProject = state.activeProject,
+                            openTabs = state.openTabs,
+                            dirtyTabs = state.dirtyTabs,
+                            activeFilePath = state.activeFilePath,
+                            activeFileContent = state.activeFileContent,
+                            saveStatusText = state.saveStatusText,
+                            isSaving = state.isSaving,
+                            isFindBarOpen = state.isFindBarOpen,
+                            findQuery = state.findQuery,
+                            cursorLine = state.cursorLine,
+                            cursorColumn = state.cursorColumn,
+                            diagnostics = state.diagnostics,
+                            selectedDiagnosticIndex = state.selectedDiagnosticIndex,
+                            bridgeSequence = state.bridgeSequence,
+                            pendingBridgeDispatch = state.pendingBridgeDispatch,
+                            onSelectTab = { viewModel.selectFile(it) },
+                            onCloseTab = { viewModel.closeTab(it) },
+                            onToggleFindBar = { viewModel.toggleFindBar() },
+                            onUpdateFindQuery = { viewModel.updateFindQuery(it) },
+                            onFindNext = { viewModel.findNextMatch() },
+                            onClearEditor = { viewModel.clearActiveEditorContent() },
+                            onInsertSymbol = { snippet, offset -> viewModel.insertSymbolSnippet(snippet, offset) },
+                            onJumpError = { viewModel.jumpToError(it) },
+                            onBridgeMessageReceived = { raw, origin, mainFrame ->
+                                viewModel.onEditorBridgeMessage(raw, origin, mainFrame)
+                            },
+                            onNotify = {},
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        Box(
                             modifier = Modifier
-                                .size(14.dp)
-                                .clickable { onDeleteFile(entry.relativePath) },
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                .width(1.dp)
+                                .fillMaxHeight()
+                                .background(colors.editorBorder)
+                        )
+
+                        MiniHubPreviewAndConsolePane(
+                            activeProject = state.activeProject,
+                            activeFilePath = state.activeFilePath,
+                            isMobilePreviewFrame = state.isMobilePreviewFrame,
+                            isConsoleExpanded = state.isConsoleExpanded,
+                            consoleLogs = state.consoleLogs,
+                            previewRefreshNonce = state.previewRefreshNonce,
+                            onToggleMobileFrame = { viewModel.toggleMobilePreviewFrame() },
+                            onRefreshPreview = { viewModel.refreshPreviewOnly() },
+                            onBackToEditor = { viewModel.setMobileTab(MobileWorkspaceTab.EDITOR) },
+                            onToggleConsole = { viewModel.toggleConsoleExpanded() },
+                            onClearConsole = { viewModel.clearConsoleLogs() },
+                            onConsoleCaptured = { level, msg, line ->
+                                viewModel.appendConsoleLog(level, msg, line)
+                            },
+                            modifier = Modifier.weight(1f)
                         )
                     }
+                } else {
+                    // 스마트폰 집중형 뷰 + 좌측 오버레이 파일 탐색기 드로어
+                    if (state.mobileTab == MobileWorkspaceTab.EDITOR) {
+                        MiniHubEditorPane(
+                            activeProject = state.activeProject,
+                            openTabs = state.openTabs,
+                            dirtyTabs = state.dirtyTabs,
+                            activeFilePath = state.activeFilePath,
+                            activeFileContent = state.activeFileContent,
+                            saveStatusText = state.saveStatusText,
+                            isSaving = state.isSaving,
+                            isFindBarOpen = state.isFindBarOpen,
+                            findQuery = state.findQuery,
+                            cursorLine = state.cursorLine,
+                            cursorColumn = state.cursorColumn,
+                            diagnostics = state.diagnostics,
+                            selectedDiagnosticIndex = state.selectedDiagnosticIndex,
+                            bridgeSequence = state.bridgeSequence,
+                            pendingBridgeDispatch = state.pendingBridgeDispatch,
+                            onSelectTab = { viewModel.selectFile(it) },
+                            onCloseTab = { viewModel.closeTab(it) },
+                            onToggleFindBar = { viewModel.toggleFindBar() },
+                            onUpdateFindQuery = { viewModel.updateFindQuery(it) },
+                            onFindNext = { viewModel.findNextMatch() },
+                            onClearEditor = { viewModel.clearActiveEditorContent() },
+                            onInsertSymbol = { snippet, offset -> viewModel.insertSymbolSnippet(snippet, offset) },
+                            onJumpError = { viewModel.jumpToError(it) },
+                            onBridgeMessageReceived = { raw, origin, mainFrame ->
+                                viewModel.onEditorBridgeMessage(raw, origin, mainFrame)
+                            },
+                            onNotify = {},
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        MiniHubPreviewAndConsolePane(
+                            activeProject = state.activeProject,
+                            activeFilePath = state.activeFilePath,
+                            isMobilePreviewFrame = state.isMobilePreviewFrame,
+                            isConsoleExpanded = state.isConsoleExpanded,
+                            consoleLogs = state.consoleLogs,
+                            previewRefreshNonce = state.previewRefreshNonce,
+                            onToggleMobileFrame = { viewModel.toggleMobilePreviewFrame() },
+                            onRefreshPreview = { viewModel.refreshPreviewOnly() },
+                            onBackToEditor = { viewModel.setMobileTab(MobileWorkspaceTab.EDITOR) },
+                            onToggleConsole = { viewModel.toggleConsoleExpanded() },
+                            onClearConsole = { viewModel.clearConsoleLogs() },
+                            onConsoleCaptured = { level, msg, line ->
+                                viewModel.appendConsoleLog(level, msg, line)
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    // 모바일 슬라이드 사이드바 배경 오버레이
+                    AnimatedVisibility(
+                        visible = state.isSidebarOpen,
+                        enter = fadeIn(),
+                        exit = fadeOut()
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.45f))
+                                .clickable { viewModel.closeSidebar() }
+                        )
+                    }
+
+                    // 모바일 슬라이드 파일 탐색기
+                    AnimatedVisibility(
+                        visible = state.isSidebarOpen,
+                        enter = slideInHorizontally { -it },
+                        exit = slideOutHorizontally { -it }
+                    ) {
+                        Row(modifier = Modifier.fillMaxHeight()) {
+                            MiniHubFileExplorerSidebar(
+                                activeProject = state.activeProject,
+                                fileEntries = state.fileEntries,
+                                collapsedFolders = state.collapsedFolders,
+                                activeFilePath = state.activeFilePath,
+                                onToggleFolder = { viewModel.toggleFolderExpanded(it) },
+                                onSelectFile = { viewModel.selectFile(it) },
+                                onRequestNewFile = { viewModel.openModal(ActiveModalDialog.NEW_FILE, it) },
+                                onRequestNewFolder = { viewModel.openModal(ActiveModalDialog.NEW_FOLDER, it) },
+                                onDeleteEntry = { viewModel.deleteEntry(it) },
+                                onExportZip = { viewModel.exportProjectZip() },
+                                onOpenProjectManager = {
+                                    viewModel.closeSidebar()
+                                    viewModel.openModal(ActiveModalDialog.PROJECT_MANAGER)
+                                },
+                                modifier = Modifier.width(250.dp)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .fillMaxHeight()
+                                    .background(colors.editorBorder)
+                            )
+                        }
+                    }
+                }
+
+                // 하단 토스트 알림 배너 (MiniHub .toast-stack)
+                state.statusBannerMessage?.let { msg ->
+                    Surface(
+                        onClick = { viewModel.dismissBanner() },
+                        color = colors.panel,
+                        border = BorderStroke(1.dp, colors.editorBorder),
+                        shape = RoundedCornerShape(9.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(18.dp)
+                                    .background(colors.editorAccent, RoundedCornerShape(2.dp))
+                            )
+                            Text(
+                                text = msg,
+                                color = colors.editorText,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 4. MiniHub 스타일 최하단 상태바 (.bottom-status)
+            HorizontalDivider(color = colors.editorBorder, thickness = 1.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(26.dp)
+                    .background(colors.editorSidebar)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "⑂ ${state.gitState?.currentBranch ?: "local"}",
+                    color = colors.editorMuted,
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                Text(text = "│", color = colors.editorBorder, fontSize = 9.sp)
+                Box(
+                    modifier = Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(if (state.isSaving) colors.amber else colors.green)
+                )
+                Text(
+                    text = if (state.isSaving) "변경사항 저장 중…" else "모든 변경사항 저장됨",
+                    color = colors.editorMuted,
+                    fontSize = 9.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = String.format("%.1f KB", state.totalProjectBytes / 1024.0),
+                    color = colors.editorMuted,
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                Text(
+                    text = "Akashic Re Cords",
+                    color = colors.editorMuted,
+                    fontSize = 9.sp
+                )
+            }
+        }
+
+        // --- 모달 다이얼로그 영역 ---
+        when (state.activeModal) {
+            ActiveModalDialog.PROJECT_MANAGER -> {
+                ProjectManagerModal(
+                    projects = state.projects,
+                    activeProjectId = state.activeProject?.id,
+                    onSelectProject = { viewModel.openProject(it) },
+                    onOpenNewProject = { viewModel.openModal(ActiveModalDialog.NEW_PROJECT) },
+                    onRequestImportZip = {
+                        zipPickerLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
+                    },
+                    onDismiss = { viewModel.closeModal() }
+                )
+            }
+
+            ActiveModalDialog.NEW_PROJECT -> {
+                NewProjectModal(
+                    onCreateProject = { name, desc, type, template ->
+                        viewModel.createProject(name, desc, type, template)
+                    },
+                    onDismiss = { viewModel.closeModal() }
+                )
+            }
+
+            ActiveModalDialog.NEW_FILE -> {
+                NewPathNodeModal(
+                    isFolder = false,
+                    parentFolder = state.newNodeParentFolder,
+                    onCreate = { viewModel.createNewFile(it) },
+                    onDismiss = { viewModel.closeModal() }
+                )
+            }
+
+            ActiveModalDialog.NEW_FOLDER -> {
+                NewPathNodeModal(
+                    isFolder = true,
+                    parentFolder = state.newNodeParentFolder,
+                    onCreate = { viewModel.createNewFolder(it) },
+                    onDismiss = { viewModel.closeModal() }
+                )
+            }
+
+            ActiveModalDialog.AI_ASSISTANT -> {
+                AiAssistantModal(
+                    activeFilePath = state.activeFilePath,
+                    isBusy = state.isBusy,
+                    onRequestProposal = { viewModel.requestAiProposal(it) },
+                    onDismiss = { viewModel.closeModal() }
+                )
+            }
+
+            ActiveModalDialog.GITHUB_AND_BUILD -> {
+                GitHubAndBuildModal(
+                    defaultOwner = state.gitState?.repositoryOwner ?: "",
+                    defaultRepo = state.gitState?.repositoryName ?: "",
+                    defaultBranch = state.gitState?.currentBranch ?: "main",
+                    hasStoredToken = state.hasGitHubToken,
+                    statusLog = state.operationStatusLog,
+                    isBusy = state.isBusy,
+                    onSaveToken = { viewModel.saveGitHubToken(it) },
+                    onPushSingleFile = { owner, repo, branch, msg ->
+                        viewModel.pushCurrentOrProjectToGitHub(owner, repo, branch, msg, pushAllProjectFiles = false)
+                    },
+                    onPushWholeProject = { owner, repo, branch, msg ->
+                        viewModel.pushCurrentOrProjectToGitHub(owner, repo, branch, msg, pushAllProjectFiles = true)
+                    },
+                    onTriggerBuild = { owner, repo, branch, artType ->
+                        viewModel.triggerRemoteAndroidBuild(owner, repo, branch, artType)
+                    },
+                    onDismiss = { viewModel.closeModal() }
+                )
+            }
+
+            ActiveModalDialog.SETTINGS -> {
+                WorkspaceSettingsModal(
+                    isDarkTheme = state.isDarkTheme,
+                    onToggleTheme = { viewModel.setDarkTheme(it) },
+                    onExportZip = { viewModel.exportProjectZip() },
+                    onDismiss = { viewModel.closeModal() }
+                )
+            }
+
+            ActiveModalDialog.NONE -> Unit
+        }
+
+        // AI 변경 제안 승인 검토 모달
+        state.pendingAiProposal?.let { pending ->
+            AiProposalApprovalModal(
+                pending = pending,
+                isBusy = state.isBusy,
+                onApprove = { viewModel.approvePendingAiProposal() },
+                onReject = { viewModel.rejectPendingAiProposal() }
+            )
+        }
+    }
+}
+
+@Composable
+private fun MiniHubTopHeader(
+    projectName: String,
+    isWideScreen: Boolean,
+    isBusy: Boolean,
+    onToggleSidebar: () -> Unit,
+    onOpenProjectManager: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenGitHub: () -> Unit,
+    onOpenAi: () -> Unit,
+    onImportZip: () -> Unit,
+    onRunPreview: () -> Unit
+) {
+    val colors = AkashicTheme.colors
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .background(colors.editorSidebar)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        // 탐색기 토글 버튼
+        IconButton(
+            onClick = onToggleSidebar,
+            modifier = Modifier.size(34.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Menu,
+                contentDescription = "파일 탐색기 열기/닫기",
+                tint = colors.editorMuted,
+                modifier = Modifier.size(19.dp)
+            )
+        }
+
+        // 브랜드 마크 </>
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(colors.editorAccent),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "</>",
+                color = colors.editorSidebar,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.ExtraBold,
+                fontFamily = FontFamily.Monospace
+            )
+        }
+
+        // 프로젝트 선택 드롭다운 버튼
+        Surface(
+            onClick = onOpenProjectManager,
+            color = Color.Transparent,
+            shape = RoundedCornerShape(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = projectName,
+                    color = colors.editorText,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Icon(
+                    imageVector = Icons.Outlined.ExpandMore,
+                    contentDescription = "프로젝트 전환",
+                    tint = colors.editorMuted,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
+
+        Spacer(Modifier.weight(1f))
+
+        // 설정 아이콘
+        IconButton(onClick = onOpenSettings, modifier = Modifier.size(32.dp)) {
+            Icon(
+                imageVector = Icons.Outlined.Settings,
+                contentDescription = "설정",
+                tint = colors.editorMuted,
+                modifier = Modifier.size(17.dp)
+            )
+        }
+
+        // AI 어시스턴트 아이콘
+        IconButton(onClick = onOpenAi, modifier = Modifier.size(32.dp)) {
+            Icon(
+                imageVector = Icons.Outlined.AutoAwesome,
+                contentDescription = "AI 코드 제안",
+                tint = colors.editorAccent,
+                modifier = Modifier.size(17.dp)
+            )
+        }
+
+        // GitHub & 빌드 아이콘
+        IconButton(onClick = onOpenGitHub, modifier = Modifier.size(32.dp)) {
+            Icon(
+                imageVector = Icons.Outlined.Code,
+                contentDescription = "GitHub & Android 빌드",
+                tint = colors.editorMuted,
+                modifier = Modifier.size(17.dp)
+            )
+        }
+
+        // ZIP 불러오기 버튼
+        IconButton(onClick = onImportZip, modifier = Modifier.size(32.dp)) {
+            Icon(
+                imageVector = Icons.Outlined.UploadFile,
+                contentDescription = "ZIP 불러오기",
+                tint = colors.editorMuted,
+                modifier = Modifier.size(17.dp)
+            )
+        }
+
+        // 실행(Run) 강조 버튼
+        Surface(
+            onClick = onRunPreview,
+            enabled = !isBusy,
+            color = colors.editorAccent,
+            shape = RoundedCornerShape(7.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = if (isWideScreen) 12.dp else 9.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.PlayArrow,
+                    contentDescription = "실행",
+                    tint = colors.editorSidebar,
+                    modifier = Modifier.size(16.dp)
+                )
+                if (isWideScreen) {
+                    Text(
+                        text = "실행",
+                        color = colors.editorSidebar,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }
@@ -731,75 +665,30 @@ private fun FileExplorerSidebar(
 }
 
 @Composable
-private fun ConsoleAndDiagnosticsPanel(
-    diagnostics: List<Diagnostic>,
-    logs: List<String>,
-    isExpanded: Boolean,
-    onToggleExpand: () -> Unit,
-    onClearLogs: () -> Unit,
-    onDiagnosticClick: (Diagnostic) -> Unit,
+private fun MobileTabButton(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column(
+    val colors = AkashicTheme.colors
+    Surface(
+        onClick = onClick,
+        color = if (selected) colors.editorAccent.copy(alpha = 0.12f) else Color.Transparent,
+        border = BorderStroke(1.dp, if (selected) colors.editorAccent.copy(alpha = 0.25f) else Color.Transparent),
+        shape = RoundedCornerShape(7.dp),
         modifier = modifier
-            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-            .padding(horizontal = 8.dp, vertical = 4.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
+        Box(
+            modifier = Modifier.padding(vertical = 8.dp),
+            contentAlignment = Alignment.Center
         ) {
             Text(
-                text = "콘솔 & 진단 (오류/경고 ${diagnostics.size}건 | 로그 ${logs.size}줄)",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable { onToggleExpand() }
+                text = label,
+                color = if (selected) colors.editorAccent else colors.editorMuted,
+                fontSize = 11.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
             )
-            TextButton(onClick = onClearLogs) {
-                Text("로그 지우기", style = MaterialTheme.typography.labelSmall)
-            }
-        }
-
-        if (isExpanded) {
-            LazyColumn(modifier = Modifier.fillMaxSize()) {
-                items(diagnostics, key = { it.id }) { diag ->
-                    val badgeColor = when (diag.severity) {
-                        DiagnosticSeverity.ERROR -> MaterialTheme.colorScheme.error
-                        DiagnosticSeverity.WARNING -> MaterialTheme.colorScheme.tertiary
-                        DiagnosticSeverity.INFO -> MaterialTheme.colorScheme.primary
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onDiagnosticClick(diag) }
-                            .padding(vertical = 3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "[${diag.source}/${diag.severity}]",
-                            color = badgeColor,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "${diag.fileRelativePath}:${diag.line} — ${diag.message}",
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                items(logs) { line ->
-                    Text(
-                        text = line,
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
         }
     }
 }
