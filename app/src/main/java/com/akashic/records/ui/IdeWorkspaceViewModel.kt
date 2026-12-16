@@ -332,6 +332,16 @@ class IdeWorkspaceViewModel(
         }
     }
 
+    /** 화면 방향에 맞는 편집기 분할을 지정한다. 이미 같은 방향이면 세션을 변경하지 않는다. */
+    fun setEditorSplitOrientation(orientation: EditorSplitOrientation) {
+        val manager = editorSessionManager ?: return
+        if (manager.sessionFlow.value.splitOrientation == orientation) return
+        manager.setSplitOrientation(orientation)
+        _uiState.update {
+            it.copy(editorSession = manager.sessionFlow.value, statusBannerMessage = "편집기 배치: $orientation")
+        }
+    }
+
     fun onCodeEdited(
         relativePath: String,
         newContent: String,
