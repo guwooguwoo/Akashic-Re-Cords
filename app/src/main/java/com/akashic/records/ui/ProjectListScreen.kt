@@ -1,4 +1,3 @@
-
 package com.akashic.records.ui
 
 import androidx.compose.foundation.clickable
