@@ -892,7 +892,7 @@ fun MiniHubPreviewAndConsolePane(
                             fontFamily = FontFamily.Monospace
                         )
                         Text(
-                            text = if (log.line != null) "${log.text} (L${log.line})" else log.text,
+                            text = if (log.line != null) "${log.message} (L${log.line})" else log.message,
                             color = logColor,
                             fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace,
