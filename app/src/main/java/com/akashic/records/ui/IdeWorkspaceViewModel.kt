@@ -782,6 +782,7 @@ class IdeWorkspaceViewModel(
                 val response = AiCompletionResponse(
                     rawText = "// AI 제안: ${prompt.trim()}\n$currentContent",
                     finishReason = "STOP"
+                    completionTokens = 0
                 )
                 container.aiProposalOrchestrator.validateCompleteResponse(response).getOrThrow()
 
