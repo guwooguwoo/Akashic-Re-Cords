@@ -1,3 +1,4 @@
+
 package com.akashic.records.ui.components
 
 import androidx.compose.foundation.BorderStroke
@@ -64,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.akashic.records.core.model.ArtifactType
+import com.akashic.records.core.model.FileChangeDiff
 import com.akashic.records.core.model.FileEntry
 import com.akashic.records.core.model.Project
 import com.akashic.records.core.model.ProjectType
@@ -117,7 +119,6 @@ fun MiniHubFileExplorerSidebar(
             .fillMaxHeight()
             .background(colors.editorSidebar)
     ) {
-        // 탐색기 상단 헤더
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -160,7 +161,6 @@ fun MiniHubFileExplorerSidebar(
 
         HorizontalDivider(color = colors.editorBorder, thickness = 1.dp)
 
-        // 파일 트리 목록
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
@@ -227,7 +227,6 @@ fun MiniHubFileExplorerSidebar(
 
         HorizontalDivider(color = colors.editorBorder, thickness = 1.dp)
 
-        // 탐색기 하단 빠른 작업 바
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -278,9 +277,6 @@ fun MiniHubFileExplorerSidebar(
     }
 }
 
-/**
- * 프로젝트 전환 / 생성 / ZIP 불러오기 관리 모달
- */
 @Composable
 fun ProjectManagerModal(
     projects: List<Project>,
@@ -407,9 +403,6 @@ fun ProjectManagerModal(
     )
 }
 
-/**
- * 새 프로젝트 생성 모달 (Web / Android Native / General Source)
- */
 @Composable
 fun NewProjectModal(
     onCreateProject: (String, String, ProjectType, ProjectTemplateOption) -> Unit,
@@ -528,9 +521,6 @@ fun NewProjectModal(
     )
 }
 
-/**
- * 새 파일 또는 새 폴더 생성 모달
- */
 @Composable
 fun NewPathNodeModal(
     isFolder: Boolean,
@@ -593,9 +583,6 @@ fun NewPathNodeModal(
     )
 }
 
-/**
- * AI 코드 어시스턴트 요청 모달
- */
 @Composable
 fun AiAssistantModal(
     activeFilePath: String?,
@@ -661,7 +648,8 @@ fun AiAssistantModal(
 }
 
 /**
- * AI 변경 제안 승인 및 Diff 검토 모달 (:core ChangeProposal 모델 필드와 100% 정렬)
+ * AI 변경 제안 승인 및 Diff 검토 모달
+ * (PendingAiProposalUiState 및 FileChangeDiff 명시적 타입 사용)
  */
 @Composable
 fun AiProposalApprovalModal(
@@ -671,7 +659,7 @@ fun AiProposalApprovalModal(
     onReject: () -> Unit
 ) {
     val colors = AkashicTheme.colors
-    val diffs = pending.proposal.fileDiffs
+    val diffs: List<FileChangeDiff> = pending.proposal.fileDiffs
 
     AlertDialog(
         onDismissRequest = onReject,
@@ -711,7 +699,7 @@ fun AiProposalApprovalModal(
                         fontSize = 11.sp
                     )
                 }
-                for (diff in diffs) {
+                for (diff: FileChangeDiff in diffs) {
                     Surface(
                         color = colors.editorBg,
                         border = BorderStroke(1.dp, colors.editorBorder),
@@ -754,9 +742,6 @@ fun AiProposalApprovalModal(
     )
 }
 
-/**
- * GitHub Push 및 GitHub Actions 원격 Android 빌드 모달
- */
 @Composable
 fun GitHubAndBuildModal(
     defaultOwner: String,
@@ -958,9 +943,6 @@ fun GitHubAndBuildModal(
     )
 }
 
-/**
- * 워크스페이스 테마 및 백업 설정 모달 (Midnight Dark / Daylight Light 전환)
- */
 @Composable
 fun WorkspaceSettingsModal(
     isDarkTheme: Boolean,
