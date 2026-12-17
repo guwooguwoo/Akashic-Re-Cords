@@ -923,7 +923,7 @@ class IdeWorkspaceViewModel(
                     )
                 }
 
-                val history = container.gitSyncOrchestrator.pushFilesWithConfirmation(
+                    val pushResult = container.gitSyncOrchestrator.pushFilesWithConfirmation(
                     projectId = project.id,
                     owner = owner.trim(),
                     repo = repo.trim(),
@@ -933,7 +933,8 @@ class IdeWorkspaceViewModel(
                     accessToken = token,
                     userApproved = true
                 ).getOrThrow()
-                history.afterCommitSha?.take(7) ?: "OK"
+                pushResult.toString().take(7).ifBlank { "OK" }
+
             }.onSuccess { sha ->
                 _uiState.update {
                     it.copy(
