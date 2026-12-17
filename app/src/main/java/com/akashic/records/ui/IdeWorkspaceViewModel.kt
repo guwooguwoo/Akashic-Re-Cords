@@ -1,4 +1,3 @@
-
 package com.akashic.records.ui
 
 import android.content.Context
@@ -901,8 +900,8 @@ class IdeWorkspaceViewModel(
         viewModelScope.launch {
             saveCurrentFileNow()
             _uiState.update { it.copy(isBusy = true, operationStatusLog = "GitHub Push 준비 중…") }
-            runCatching {
-                val token = container.gitHubAuthManager.getPersonalAccessToken().getOrThrow()
+            runCatching<String> {
+                val token: String = container.gitHubAuthManager.getPersonalAccessToken().getOrThrow()
 
                 val rootDir = File(rootPath)
                 val changes = if (pushAllProjectFiles) {
@@ -924,7 +923,7 @@ class IdeWorkspaceViewModel(
                     )
                 }
 
-                container.gitSyncOrchestrator.pushFilesWithConfirmation(
+                val history = container.gitSyncOrchestrator.pushFilesWithConfirmation(
                     projectId = project.id,
                     owner = owner.trim(),
                     repo = repo.trim(),
@@ -934,11 +933,12 @@ class IdeWorkspaceViewModel(
                     accessToken = token,
                     userApproved = true
                 ).getOrThrow()
-            }.onSuccess { history ->
+                history.afterCommitSha?.take(7) ?: "OK"
+            }.onSuccess { sha ->
                 _uiState.update {
                     it.copy(
                         isBusy = false,
-                        operationStatusLog = "GitHub Push 완료 (${history.afterCommitSha?.take(7) ?: "OK"})"
+                        operationStatusLog = "GitHub Push 완료 ($sha)"
                     )
                 }
             }.onFailure { err ->
@@ -961,8 +961,8 @@ class IdeWorkspaceViewModel(
         val project = _uiState.value.activeProject ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isBusy = true, operationStatusLog = "GitHub Actions 원격 빌드 요청 중…") }
-            runCatching {
-                val token = container.gitHubAuthManager.getPersonalAccessToken().getOrThrow()
+            runCatching<BuildRecord> {
+                val token: String = container.gitHubAuthManager.getPersonalAccessToken().getOrThrow()
 
                 val runInfo = container.actionsBuildClient.dispatchWorkflow(
                     request = WorkflowDispatchRequest(
@@ -1082,3 +1082,4 @@ class IdeWorkspaceViewModel(
         }
     }
 }
+```
