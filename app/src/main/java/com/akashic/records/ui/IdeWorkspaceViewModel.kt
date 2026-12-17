@@ -1,3 +1,4 @@
+
 package com.akashic.records.ui
 
 import android.content.Context
@@ -20,7 +21,6 @@ import com.akashic.records.core.model.FileLocation
 import com.akashic.records.core.model.GitState
 import com.akashic.records.core.model.Project
 import com.akashic.records.core.model.ProjectType
-import com.akashic.records.core.model.SnapshotTrigger
 import com.akashic.records.core.model.StorageLocation
 import com.akashic.records.di.AkashicAppContainer
 import com.akashic.records.editor.bridge.EditorBridgeAction
@@ -388,7 +388,6 @@ class IdeWorkspaceViewModel(
 
     fun createNewFile(relativePath: String) {
         val project = _uiState.value.activeProject ?: return
-        val rootPath = (project.storageLocation as? StorageLocation.InternalStorage)?.rootAbsolutePath ?: return
         val normalized = relativePath.trim().trimStart('/')
         if (normalized.isEmpty()) return
 
@@ -903,7 +902,7 @@ class IdeWorkspaceViewModel(
             saveCurrentFileNow()
             _uiState.update { it.copy(isBusy = true, operationStatusLog = "GitHub Push 준비 중…") }
             runCatching {
-                val token = container.gitHubAuthManager.loadPersonalAccessToken()
+                val token = container.gitHubAuthManager.getPersonalAccessToken()
                     ?: error("저장된 GitHub Personal Access Token이 없습니다.")
 
                 val rootDir = File(rootPath)
@@ -964,7 +963,7 @@ class IdeWorkspaceViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isBusy = true, operationStatusLog = "GitHub Actions 원격 빌드 요청 중…") }
             runCatching {
-                val token = container.gitHubAuthManager.loadPersonalAccessToken()
+                val token = container.gitHubAuthManager.getPersonalAccessToken()
                     ?: error("GitHub 토큰이 등록되어 있지 않습니다.")
 
                 val runInfo = container.actionsBuildClient.dispatchWorkflow(
