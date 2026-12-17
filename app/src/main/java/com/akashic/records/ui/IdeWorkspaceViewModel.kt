@@ -1,4 +1,4 @@
-package com.akashic.records.ui
+paㅃckage com.akashic.records.ui
 
 import android.content.Context
 import android.net.Uri
@@ -1082,4 +1082,3 @@ class IdeWorkspaceViewModel(
         }
     }
 }
-```
