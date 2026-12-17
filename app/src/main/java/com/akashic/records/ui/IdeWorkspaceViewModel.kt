@@ -902,8 +902,7 @@ class IdeWorkspaceViewModel(
             saveCurrentFileNow()
             _uiState.update { it.copy(isBusy = true, operationStatusLog = "GitHub Push 준비 중…") }
             runCatching {
-                val token = container.gitHubAuthManager.getPersonalAccessToken()
-                    ?: error("저장된 GitHub Personal Access Token이 없습니다.")
+                val token = container.gitHubAuthManager.getPersonalAccessToken().getOrThrow()
 
                 val rootDir = File(rootPath)
                 val changes = if (pushAllProjectFiles) {
@@ -963,8 +962,7 @@ class IdeWorkspaceViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isBusy = true, operationStatusLog = "GitHub Actions 원격 빌드 요청 중…") }
             runCatching {
-                val token = container.gitHubAuthManager.getPersonalAccessToken()
-                    ?: error("GitHub 토큰이 등록되어 있지 않습니다.")
+                val token = container.gitHubAuthManager.getPersonalAccessToken().getOrThrow()
 
                 val runInfo = container.actionsBuildClient.dispatchWorkflow(
                     request = WorkflowDispatchRequest(
