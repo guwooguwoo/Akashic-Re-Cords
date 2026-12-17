@@ -1,4 +1,4 @@
-paㅃckage com.akashic.records.ui
+package com.akashic.records.ui
 
 import android.content.Context
 import android.net.Uri
