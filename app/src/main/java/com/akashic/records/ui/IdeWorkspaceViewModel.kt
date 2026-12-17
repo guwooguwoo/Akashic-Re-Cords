@@ -888,7 +888,7 @@ class IdeWorkspaceViewModel(
         }
     }
 
-    fun pushCurrentOrProjectToGitHub(
+        fun pushCurrentOrProjectToGitHub(
         owner: String,
         repo: String,
         branch: String,
@@ -897,50 +897,68 @@ class IdeWorkspaceViewModel(
     ) {
         val project = _uiState.value.activeProject ?: return
         val rootPath = (project.storageLocation as? StorageLocation.InternalStorage)?.rootAbsolutePath ?: return
+        val currentGitState = _uiState.value.gitState ?: GitState(
+            id = UUID.randomUUID().toString(),
+            projectId = project.id,
+            repositoryOwner = owner.trim(),
+            repositoryName = repo.trim(),
+            defaultBranch = branch.trim().ifBlank { "main" },
+            currentBranch = branch.trim().ifBlank { "main" },
+            updatedAtEpochMillis = System.currentTimeMillis()
+        )
 
         viewModelScope.launch {
             saveCurrentFileNow()
             _uiState.update { it.copy(isBusy = true, operationStatusLog = "GitHub Push 준비 중…") }
             try {
                 val token: String = container.gitHubAuthManager.getPersonalAccessToken().getOrThrow()
-
                 val rootDir = File(rootPath)
-                val changes: List<GitPushFileChange> = if (pushAllProjectFiles) {
+                val updatedFiles: Map<String, String> = if (pushAllProjectFiles) {
                     _uiState.value.fileEntries
                         .filter { !it.isDirectory && isTextEditable(it.relativePath) }
-                        .map { entry ->
-                            GitPushFileChange(
-                                relativePath = entry.relativePath,
-                                content = File(rootDir, entry.relativePath).readText()
-                            )
+                        .associate { entry ->
+                            entry.relativePath to File(rootDir, entry.relativePath).readText()
                         }
                 } else {
                     val activePath = _uiState.value.activeFilePath ?: error("열린 파일이 없습니다.")
-                    listOf(
-                        GitPushFileChange(
-                            relativePath = activePath,
-                            content = _uiState.value.activeFileContent
-                        )
-                    )
+                    mapOf(activePath to _uiState.value.activeFileContent)
                 }
 
-                val pushResult = container.gitSyncOrchestrator.pushFilesWithConfirmation(
-                    projectId = project.id,
-                    owner = owner.trim(),
-                    repo = repo.trim(),
-                    branch = branch.trim().ifBlank { "main" },
-                    commitMessage = commitMessage.ifBlank { "Update from Akashic Re Cords" },
-                    changes = changes,
+                val targetGitState = currentGitState.copy(
+                    repositoryOwner = owner.trim(),
+                    repositoryName = repo.trim(),
+                    currentBranch = branch.trim().ifBlank { "main" }
+                )
+
+                val outcome = container.gitSyncOrchestrator.pushWithBranchGuard(
+                    project = project,
+                    gitState = targetGitState,
                     accessToken = token,
-                    userApproved = true
+                    commitMessage = commitMessage.ifBlank { "Update from Akashic Re Cords" },
+                    updatedFiles = updatedFiles,
+                    isDiffReviewedByUser = true,
+                    forcePush = false
                 ).getOrThrow()
 
-                val sha: String = pushResult.toString().take(7).ifBlank { "OK" }
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        operationStatusLog = "GitHub Push 완료 ($sha)"
-                    )
+                when (outcome) {
+                    is com.akashic.records.github.sync.GitSyncOutcome.Success -> {
+                        val sha = outcome.updatedGitState.headCommitSha?.take(7) ?: "OK"
+                        _uiState.update {
+                            it.copy(
+                                isBusy = false,
+                                gitState = outcome.updatedGitState,
+                                operationStatusLog = "GitHub Push 완료 ($sha)"
+                            )
+                        }
+                    }
+                    is com.akashic.records.github.sync.GitSyncOutcome.ConflictDetected -> {
+                        _uiState.update {
+                            it.copy(
+                                isBusy = false,
+                                operationStatusLog = "병합 충돌 감지: ${outcome.conflicts.size}건"
+                            )
+                        }
+                    }
                 }
             } catch (err: Throwable) {
                 _uiState.update {
